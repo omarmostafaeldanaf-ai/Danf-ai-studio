@@ -1,0 +1,520 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'نوع البناء (APK)'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+          - both
+      run_tests:
+        description: 'تشغيل اختبارات الوحدة قبل بناء APK'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure Android SDK and accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -d "$SDK_ROOT/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager \( -type f -o -type l \) 2>/dev/null | sort | tail -n 1 || true)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Using sdkmanager: $SDKMANAGER"
+            (yes || true) | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" >/dev/null 2>&1 || \
+              "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36" >/dev/null 2>&1 || true
+          else
+            echo "sdkmanager not found under $SDK_ROOT; relying on preinstalled SDK."
+          fi
+
+      - name: Prepare Gradle wrapper and debug keystore
+        run: |
+          chmod +x ./gradlew
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Sanitize and validate Android resources
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          junk_names = {"thumbs.db", "desktop.ini", ".ds_store"}
+          xml_parent_prefixes = (
+              "values", "xml", "mipmap-anydpi", "color", "menu",
+              "layout", "navigation", "anim", "animator", "interpolator", "transition"
+          )
+
+          checked = 0
+          cleaned = 0
+          errors = []
+
+          for root, _, files in os.walk("app/src"):
+              norm_root = root.replace("\\", "/")
+              parts = norm_root.split("/")
+              parent_dir = parts[-1] if parts else ""
+              in_res = "/res/" in norm_root or norm_root.endswith("/res")
+              expect_all_xml = in_res and any(
+                  parent_dir == p or parent_dir.startswith(p + "-") for p in xml_parent_prefixes
+              )
+
+              for fname in sorted(files):
+                  fpath = os.path.join(root, fname)
+                  lower = fname.lower()
+                  if lower in junk_names or fname.startswith("._"):
+                      os.remove(fpath)
+                      print(f"Removed OS junk file: {fpath}")
+                      cleaned += 1
+                      continue
+
+                  is_xml_target = lower.endswith(".xml") or expect_all_xml
+                  if not is_xml_target:
+                      continue
+
+                  checked += 1
+                  with open(fpath, "rb") as f:
+                      raw = f.read()
+
+                  updated = raw
+                  if updated.startswith(b"\xef\xbb\xbf"):
+                      updated = updated[3:]
+                  elif updated.startswith((b"\xff\xfe", b"\xfe\xff")):
+                      updated = updated.decode("utf-16").encode("utf-8")
+
+                  stripped = updated.lstrip()
+                  if stripped.startswith(b"<") and stripped != updated:
+                      updated = stripped
+
+                  if updated != raw:
+                      with open(fpath, "wb") as f:
+                          f.write(updated)
+                      print(f"Sanitized BOM/leading bytes in: {fpath}")
+                      cleaned += 1
+
+                  try:
+                      text = updated.decode("utf-8")
+                      ET.fromstring(text)
+                  except Exception as exc:
+                      preview = repr(updated[:120])
+                      errors.append(f"{fpath} ({len(updated)} bytes): {exc} | head={preview}")
+
+          print(f"Validated {checked} XML resource file(s), cleaned {cleaned} file(s).")
+          if errors:
+              print("Invalid XML resource file(s) detected:")
+              for err in errors:
+                  print(f"  - {err}")
+              raise SystemExit(1)
+          PY
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests == true }}
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: Build Debug APK
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.build_type != 'release') }}
+        run: |
+          ./gradlew :app:assembleDebug --no-daemon --console=plain
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/AlDanaf-debug.apk
+
+      - name: Build Release APK (automatic on push to main/master, tags, or manual release)
+        id: build_release
+        if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && (inputs.build_type == 'release' || inputs.build_type == 'both')) }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF_NAME_ENV: ${{ github.ref_name }}
+          GITHUB_REF_ENV: ${{ github.ref }}
+          GITHUB_REPO_ENV: ${{ github.repository }}
+          GITHUB_RUN_NUMBER_ENV: ${{ github.run_number }}
+        run: |
+          mkdir -p dist
+          VERSION_META="$(python3 - <<'PY'
+          import json, os, re, sys, time, urllib.request
+
+          repo = os.environ.get("GITHUB_REPO_ENV", "").strip()
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          ref = os.environ.get("GITHUB_REF_ENV", "").strip()
+          ref_name = os.environ.get("GITHUB_REF_NAME_ENV", "").strip()
+
+          def read_gradle_defaults():
+              code = 5
+              name = "1.1"
+              try:
+                  with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+                      text = f.read()
+                  m_code = re.search(r"versionCode\s*=\s*.*?(\d+)\s*$", text, re.MULTILINE)
+                  m_name = re.search(r'versionName\s*=\s*.*?"([^"]+)"\s*$', text, re.MULTILINE)
+                  if m_code:
+                      code = int(m_code.group(1))
+                  if m_name:
+                      name = m_name.group(1).strip()
+              except Exception as exc:
+                  print(f"Warning: could not parse app/build.gradle.kts: {exc}", file=sys.stderr)
+              return code, name
+
+          def fetch_json(url, auth=False):
+              sep = "&" if "?" in url else "?"
+              headers = {"User-Agent": "AlDanafCI/2.0", "Accept": "application/json"}
+              if auth and gh_token:
+                  headers["Authorization"] = f"Bearer {gh_token}"
+              req = urllib.request.Request(f"{url}{sep}t={int(time.time())}", headers=headers)
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return json.loads(resp.read().decode("utf-8").lstrip("\ufeff"))
+
+          gradle_code, gradle_name = read_gradle_defaults()
+          latest_gh_code = 0
+
+          if repo:
+              try:
+                  gh_payload = fetch_json(
+                      f"https://github.com/{repo}/releases/latest/download/version.json",
+                      auth=False
+                  )
+                  latest_gh_code = int(gh_payload.get("versionCode") or 0)
+                  print(f"GitHub latest version.json -> code={latest_gh_code}, name={gh_payload.get('versionName')}", file=sys.stderr)
+              except Exception as exc:
+                  print(f"Info: no published GitHub version.json yet ({exc})", file=sys.stderr)
+
+          site_code = 0
+          try:
+              site_payload = fetch_json("https://eldanfapps.ai.studio/apps/com.aistudio.aldanaf.qrmpzk/version.json")
+              site_code = int(site_payload.get("versionCode") or 0)
+              print(f"Website version.json -> code={site_code}, name={site_payload.get('versionName')}", file=sys.stderr)
+          except Exception as exc:
+              print(f"Info: could not fetch website version.json ({exc})", file=sys.stderr)
+
+          prev_max_code = max(gradle_code, latest_gh_code, site_code)
+          final_code = prev_max_code + 1
+
+          # Base major.minor from Gradle (e.g. "1.1" -> "1.1")
+          parts = gradle_name.split(".")
+          base_major_minor = ".".join(parts[:2]) if len(parts) >= 2 else gradle_name
+
+          if ref.startswith("refs/tags/v") and ref_name:
+              final_name = ref_name[1:] if ref_name.startswith("v") else ref_name
+              release_tag = ref_name
+          else:
+              final_name = f"{base_major_minor}.{final_code}"
+              release_tag = f"v{final_name}"
+
+          print(f"PREV_MAX_CODE={prev_max_code}|LATEST_GH_CODE={latest_gh_code}|FINAL_CODE={final_code}|FINAL_NAME={final_name}|RELEASE_TAG={release_tag}")
+          PY
+          )"
+          echo "Resolved release metadata: ${VERSION_META}"
+
+          LATEST_GH_CODE="$(printf '%s' "$VERSION_META" | sed -n 's/.*LATEST_GH_CODE=\([^|]*\).*/\1/p')"
+          FINAL_CODE="$(printf '%s' "$VERSION_META" | sed -n 's/.*FINAL_CODE=\([^|]*\).*/\1/p')"
+          FINAL_NAME="$(printf '%s' "$VERSION_META" | sed -n 's/.*FINAL_NAME=\([^|]*\).*/\1/p')"
+          RELEASE_TAG="$(printf '%s' "$VERSION_META" | sed -n 's/.*RELEASE_TAG=\([^|]*\).*/\1/p')"
+          VERSION_ARGS="-PappVersionCode=${FINAL_CODE} -PappVersionName=${FINAL_NAME}"
+          echo "Resolved release version flags: ${VERSION_ARGS} (tag: ${RELEASE_TAG})"
+
+          USED_REAL_KEYSTORE=false
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="${PWD}/my-upload-key.jks"
+            export STORE_PASSWORD="$(printf '%s' "$STORE_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            export KEY_PASSWORD="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$KEY_PASSWORD" ]; then
+              export KEY_PASSWORD="$STORE_PASSWORD"
+              echo "KEY_PASSWORD secret not set; using STORE_PASSWORD."
+            fi
+
+            echo "Validating release keystore before build..."
+            echo "JAVA_HOME=${JAVA_HOME:-unset}"
+            cat <<'JAVA' > /tmp/CheckKeystore.java
+          import java.io.File;
+          import java.security.KeyStore;
+
+          public class CheckKeystore {
+            public static void main(String[] args) throws Exception {
+              File file = new File(System.getenv("KEYSTORE_PATH"));
+              String storePass = System.getenv("STORE_PASSWORD");
+              String keyPass = System.getenv("KEY_PASSWORD");
+              String alias = "upload";
+
+              KeyStore ks;
+              try {
+                ks = KeyStore.getInstance(file, storePass.toCharArray());
+              } catch (Exception e) {
+                System.err.println("STORE_OPEN_FAILED: " + e.getMessage());
+                System.exit(2);
+                return;
+              }
+
+              String ksType = ks.getType();
+              if (!ks.containsAlias(alias)) {
+                System.err.println("ALIAS_MISSING: alias '" + alias + "' not found. Available: " + java.util.Collections.list(ks.aliases()));
+                System.exit(3);
+                return;
+              }
+
+              boolean keyPassWorks = false;
+              if (keyPass != null && !keyPass.isEmpty()) {
+                try {
+                  keyPassWorks = ks.getKey(alias, keyPass.toCharArray()) != null;
+                } catch (Exception ignored) {
+                  keyPassWorks = false;
+                }
+              }
+
+              boolean storePassWorks = false;
+              String storeErr = "";
+              try {
+                storePassWorks = ks.getKey(alias, storePass.toCharArray()) != null;
+              } catch (Exception e) {
+                storeErr = e.getMessage();
+              }
+
+              if ("PKCS12".equalsIgnoreCase(ksType) && storePassWorks) {
+                System.out.println("KS_TYPE=" + ksType + "|RESULT=USE_STORE_PASSWORD|KEY_OK=" + keyPassWorks);
+                System.exit(0);
+              } else if (keyPassWorks) {
+                System.out.println("KS_TYPE=" + ksType + "|RESULT=KEY_OK|KEY_OK=true");
+                System.exit(0);
+              } else if (storePassWorks) {
+                System.out.println("KS_TYPE=" + ksType + "|RESULT=USE_STORE_PASSWORD|KEY_OK=false");
+                System.exit(0);
+              } else {
+                System.err.println("KEY_FAILED (" + ksType + "): " + storeErr);
+                System.exit(4);
+              }
+            }
+          }
+          JAVA
+            CHECK_OUT="$(java /tmp/CheckKeystore.java 2>/tmp/check_ks.err)"
+            CHECK_CODE=$?
+            rm -f /tmp/CheckKeystore.java
+            if [ "$CHECK_CODE" -ne 0 ]; then
+              echo "::error::Release keystore validation failed (code $CHECK_CODE)."
+              cat /tmp/check_ks.err
+              rm -f /tmp/check_ks.err
+              exit 1
+            fi
+            rm -f /tmp/check_ks.err
+            echo "Keystore check: ${CHECK_OUT}"
+            case "$CHECK_OUT" in
+              *RESULT=USE_STORE_PASSWORD*)
+                echo "Setting KEY_PASSWORD to STORE_PASSWORD for Gradle signing."
+                export KEY_PASSWORD="$STORE_PASSWORD"
+                ;;
+            esac
+
+            echo "Signing env check: STORE_LEN=${#STORE_PASSWORD} KEY_LEN=${#KEY_PASSWORD} EQUAL=$([ "$STORE_PASSWORD" = "$KEY_PASSWORD" ] && echo true || echo false) FILE_BYTES=$(wc -c < "$KEYSTORE_PATH")"
+            cat <<'GRADLE' > /tmp/sign_diag.init.gradle
+          allprojects { proj ->
+            proj.plugins.withId("com.android.application") {
+              def androidExt = proj.extensions.findByName("android")
+              if (androidExt != null) {
+                proj.afterEvaluate {
+                  def rel = androidExt.signingConfigs.findByName("release")
+                  if (rel != null) {
+                    def sp = rel.storePassword ?: ""
+                    def kp = rel.keyPassword ?: ""
+                    println "GRADLE_SIGN_DIAG: file=${rel.storeFile} exists=${rel.storeFile?.exists()} alias=${rel.keyAlias} storeType=${rel.storeType} spLen=${sp.length()} kpLen=${kp.length()} equal=${sp == kp}"
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+
+            env KEYSTORE_PATH="$KEYSTORE_PATH" STORE_PASSWORD="$STORE_PASSWORD" KEY_PASSWORD="$KEY_PASSWORD" \
+              ./gradlew :app:assembleRelease $VERSION_ARGS --init-script /tmp/sign_diag.init.gradle --no-daemon --console=plain
+            rm -f /tmp/sign_diag.init.gradle
+            cp app/build/outputs/apk/release/app-release.apk dist/AlDanaf-release.apk
+            USED_REAL_KEYSTORE=true
+          elif [ "${{ inputs.build_type }}" = "release" ] || [ "${{ inputs.build_type }}" = "both" ]; then
+            echo "Release signing secrets not configured; generating CI upload keystore for signed release APK (will NOT auto-publish public update)."
+            export STORE_PASSWORD="${STORE_PASSWORD:-aldanaf_release_pass}"
+            export KEY_PASSWORD="${KEY_PASSWORD:-aldanaf_release_pass}"
+            export KEYSTORE_PATH="${PWD}/my-upload-key.jks"
+            keytool -genkeypair -v -keystore "$KEYSTORE_PATH" \
+              -storepass "$STORE_PASSWORD" -alias upload -keypass "$KEY_PASSWORD" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=AlDanaf,O=AlDanaf,C=EG"
+            ./gradlew :app:assembleRelease $VERSION_ARGS --no-daemon --console=plain
+            cp app/build/outputs/apk/release/app-release.apk dist/AlDanaf-release.apk
+          else
+            echo "Skipping Release APK because KEYSTORE_BASE64 / STORE_PASSWORD secrets are not set."
+          fi
+
+          if [ -f dist/AlDanaf-release.apk ]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+            AAPT2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -z "$APKSIGNER" ] || [ -z "$AAPT2" ]; then
+              echo "::error::Could not locate apksigner/aapt2 under ${ANDROID_HOME}/build-tools"
+              exit 1
+            fi
+
+            echo "Verifying APK signature with apksigner..."
+            SIGN_INFO="$("$APKSIGNER" verify --print-certs dist/AlDanaf-release.apk)"
+            echo "$SIGN_INFO"
+
+            BADGING="$("$AAPT2" dump badging dist/AlDanaf-release.apk | head -n 1)"
+            echo "APK badging: ${BADGING}"
+            APK_SHA256="$(sha256sum dist/AlDanaf-release.apk | awk '{print $1}')"
+            COMMIT_NOTES="$(git log -1 --pretty=%s 2>/dev/null | head -c 240 || echo 'تحديث جديد للتطبيق')"
+
+            APK_META="$(python3 - "$BADGING" "$LATEST_GH_CODE" "$RELEASE_TAG" "$GITHUB_REPO_ENV" "$APK_SHA256" "$COMMIT_NOTES" "$USED_REAL_KEYSTORE" <<'PY'
+          import datetime, json, re, sys
+
+          badging, latest_gh_code_s, release_tag, repo, apk_sha256, notes, used_real = sys.argv[1:8]
+          m_pkg = re.search(r"name='([^']+)'", badging)
+          m_code = re.search(r"versionCode='(\d+)'", badging)
+          m_name = re.search(r"versionName='([^']+)'", badging)
+          if not (m_pkg and m_code and m_name):
+              print(f"ERROR: Could not parse APK badging: {badging}", file=sys.stderr)
+              raise SystemExit(1)
+
+          pkg = m_pkg.group(1)
+          code = int(m_code.group(1))
+          name = m_name.group(1)
+          latest_gh_code = int(latest_gh_code_s or "0")
+
+          if used_real == "true" and code <= latest_gh_code:
+              print(f"ERROR: Safety gate failed! Built APK versionCode={code} is not greater than latest published={latest_gh_code}.", file=sys.stderr)
+              raise SystemExit(1)
+
+          apk_url = f"https://github.com/{repo}/releases/download/{release_tag}/AlDanaf-release.apk" if repo else ""
+          payload = {
+              "packageName": pkg,
+              "versionCode": code,
+              "versionName": name,
+              "downloadUrl": "https://eldanfapps.ai.studio/#app/com-eldanf-app-l77x",
+              "apkUrl": apk_url,
+              "sha256": apk_sha256,
+              "releaseNotes": notes.strip() or f"إصدار جديد {name}",
+              "forceUpdate": False,
+              "updatedAt": datetime.date.today().isoformat()
+          }
+          with open("dist/version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+
+          print(f"Generated dist/version.json: code={code}, name={name}, sha256={apk_sha256[:12]}...", file=sys.stderr)
+          print(f"{pkg}|{code}|{name}|{apk_sha256}")
+          PY
+          )"
+            APK_CODE="$(printf '%s' "$APK_META" | cut -d'|' -f2)"
+            APK_NAME="$(printf '%s' "$APK_META" | cut -d'|' -f3)"
+            APK_SHA="$(printf '%s' "$APK_META" | cut -d'|' -f4)"
+
+            echo "apk_version_code=${APK_CODE}" >> "$GITHUB_OUTPUT"
+            echo "apk_version_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+            echo "apk_sha256=${APK_SHA}" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+            if [ "$USED_REAL_KEYSTORE" = "true" ]; then
+              echo "publish_release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "publish_release=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "publish_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Debug APK artifact
+        if: ${{ hashFiles('dist/AlDanaf-debug.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlDanaf-debug-apk
+          path: dist/AlDanaf-debug.apk
+          retention-days: 30
+
+      - name: Upload Release APK & version.json artifacts
+        if: ${{ hashFiles('dist/AlDanaf-release.apk') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlDanaf-release-apk
+          path: |
+            dist/AlDanaf-release.apk
+            dist/version.json
+          retention-days: 30
+
+      - name: Publish GitHub Release (APK + verified version.json)
+        if: ${{ steps.build_release.outputs.publish_release == 'true' && hashFiles('dist/AlDanaf-release.apk') != '' && hashFiles('dist/version.json') != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build_release.outputs.release_tag }}
+          name: "AlDanaf v${{ steps.build_release.outputs.apk_version_name }} (بناء ${{ steps.build_release.outputs.apk_version_code }})"
+          files: |
+            dist/AlDanaf-release.apk
+            dist/version.json
+          make_latest: "true"
+          generate_release_notes: true
+
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "## 📱 AlDanaf Android APK Build"
+            if [ -f dist/AlDanaf-debug.apk ]; then
+              echo "- ✅ **Debug APK**: \`AlDanaf-debug.apk\` (جاهز للتثبيت المباشر على أندرويد)"
+            fi
+            if [ -f dist/AlDanaf-release.apk ]; then
+              echo "- ✅ **Release APK**: \`AlDanaf-release.apk\`"
+              echo "- 🏷️ **الإصدار الفعلي داخل الـ APK**: \`${{ steps.build_release.outputs.apk_version_name }}\` (build \`${{ steps.build_release.outputs.apk_version_code }}\`)"
+              echo "- 🔒 **SHA-256**: \`${{ steps.build_release.outputs.apk_sha256 }}\`"
+            fi
+            if [ "${{ steps.build_release.outputs.publish_release }}" = "true" ]; then
+              echo "- 🚀 **GitHub Release**: تم نشر \`${{ steps.build_release.outputs.release_tag }}\` مع ملف \`version.json\` تلقائياً."
+            elif [ -f dist/AlDanaf-release.apk ]; then
+              echo "- ⚠️ **لم يتم النشر التلقائي**: مفتاح التوقيع الرسمي غير مضبوط في Secrets."
+            fi
+            echo ""
+            echo "قم بتحميل الملف من قسم **Artifacts** أو **Releases** بالأسفل."
+          } >> "$GITHUB_STEP_SUMMARY"
