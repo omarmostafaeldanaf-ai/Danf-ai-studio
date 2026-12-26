@@ -82,6 +82,10 @@ data class TasmeeListeningStatus(
     val isListening: Boolean = false,
     val isProcessingChunk: Boolean = false,
     val audioLevel: Float = 0f,
+    val isSpeechDetected: Boolean = false,
+    val isMicSignalFlat: Boolean = false,
+    val recordingElapsedSec: Int = 0,
+    val activeProviderLabel: String = "",
     val lastTranscript: String = "",
     val errorMessage: String? = null,
     val isMissingApiKey: Boolean = false

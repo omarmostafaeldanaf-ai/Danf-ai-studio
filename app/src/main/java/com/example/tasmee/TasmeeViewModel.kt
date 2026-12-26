@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 class TasmeeViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -19,6 +22,9 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     private val whisperOnlineClient = WhisperOnlineClient()
     private val whisperOfflineClient = WhisperOfflineClient(application)
     private val modelRepository = WhisperModelRepository(application)
+
+    private val chunkMutex = Mutex()
+    private val sessionGeneration = AtomicLong(0L)
 
     private val _surahs = MutableStateFlow<List<Surah>>(emptyList())
     val surahs: StateFlow<List<Surah>> = _surahs.asStateFlow()
@@ -38,10 +44,12 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             cachedAllAyahs = quranRepository.getAllAyahs()
             _surahs.value = allSurahs
             val hasKey = whisperOnlineClient.hasConfiguredApiKey()
+            val provider = whisperOnlineClient.activeProviderLabel()
             _state.update {
                 it.copy(
                     listening = it.listening.copy(
-                        isMissingApiKey = (it.engineMode == TasmeeEngineMode.ONLINE_WHISPER && !hasKey)
+                        isMissingApiKey = (it.engineMode == TasmeeEngineMode.ONLINE_WHISPER && !hasKey),
+                        activeProviderLabel = if (it.engineMode == TasmeeEngineMode.ONLINE_WHISPER) provider else "Whisper أوفلاين (whisper.cpp)"
                     )
                 )
             }
@@ -50,25 +58,35 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun hasOnlineApiKey(): Boolean = whisperOnlineClient.hasConfiguredApiKey()
 
+    fun onlineProviderLabel(): String = whisperOnlineClient.activeProviderLabel()
+
     fun setMode(mode: TasmeeMode) {
-        stopListening()
+        stopListening(flushPendingAudio = false)
         _state.update { current ->
             current.copy(
                 mode = mode,
-                listening = current.listening.copy(errorMessage = null, lastTranscript = "")
+                listening = current.listening.copy(errorMessage = null, lastTranscript = "", isMicSignalFlat = false)
             )
         }
     }
 
     fun setEngineMode(engineMode: TasmeeEngineMode) {
-        stopListening()
-        val missingKey = engineMode == TasmeeEngineMode.ONLINE_WHISPER && !whisperOnlineClient.hasConfiguredApiKey()
+        stopListening(flushPendingAudio = false)
+        val hasKey = whisperOnlineClient.hasConfiguredApiKey()
+        val missingKey = engineMode == TasmeeEngineMode.ONLINE_WHISPER && !hasKey
+        val provider = if (engineMode == TasmeeEngineMode.ONLINE_WHISPER) {
+            whisperOnlineClient.activeProviderLabel()
+        } else {
+            "Whisper أوفلاين (whisper.cpp)"
+        }
         _state.update {
             it.copy(
                 engineMode = engineMode,
                 listening = it.listening.copy(
                     isMissingApiKey = missingKey,
-                    errorMessage = null
+                    activeProviderLabel = provider,
+                    errorMessage = null,
+                    isMicSignalFlat = false
                 )
             )
         }
@@ -96,10 +114,15 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
      * In AUTO_BLANK mode, the page starts completely empty until Whisper identifies the verse.
      */
     fun beginRecitationSession() {
-        stopListening()
+        stopListening(flushPendingAudio = false)
         val current = _state.value
         val hasOnlineKey = whisperOnlineClient.hasConfiguredApiKey()
         val missingKey = current.engineMode == TasmeeEngineMode.ONLINE_WHISPER && !hasOnlineKey
+        val provider = if (current.engineMode == TasmeeEngineMode.ONLINE_WHISPER) {
+            whisperOnlineClient.activeProviderLabel()
+        } else {
+            "Whisper أوفلاين (whisper.cpp)"
+        }
 
         if (current.mode == TasmeeMode.RANGE) {
             val surah = _surahs.value.firstOrNull { it.id == current.selectedSurahId }
@@ -129,8 +152,12 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     activeMutashabihat = emptyList(),
                     listening = it.listening.copy(
                         isMissingApiKey = missingKey,
+                        activeProviderLabel = provider,
                         errorMessage = null,
-                        lastTranscript = ""
+                        lastTranscript = "",
+                        isMicSignalFlat = false,
+                        isSpeechDetected = false,
+                        recordingElapsedSec = 0
                     )
                 )
             }
@@ -156,8 +183,12 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     activeMutashabihat = emptyList(),
                     listening = it.listening.copy(
                         isMissingApiKey = missingKey,
+                        activeProviderLabel = provider,
                         errorMessage = null,
-                        lastTranscript = ""
+                        lastTranscript = "",
+                        isMicSignalFlat = false,
+                        isSpeechDetected = false,
+                        recordingElapsedSec = 0
                     )
                 )
             }
@@ -165,12 +196,12 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun backToSetup() {
-        stopListening()
+        stopListening(flushPendingAudio = false)
         _state.update {
             it.copy(
                 step = TasmeeStep.SETUP,
                 activeMutashabihat = emptyList(),
-                listening = it.listening.copy(errorMessage = null)
+                listening = it.listening.copy(errorMessage = null, isMicSignalFlat = false)
             )
         }
     }
@@ -178,7 +209,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     fun startOrResumeListening() {
         val current = _state.value
         if (current.listening.isListening) {
-            stopListening()
+            stopListening(flushPendingAudio = true)
             return
         }
 
@@ -211,6 +242,13 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             clearMistakeHighlightOnly()
         }
 
+        val activeGen = sessionGeneration.incrementAndGet()
+        val provider = if (current.engineMode == TasmeeEngineMode.ONLINE_WHISPER) {
+            whisperOnlineClient.activeProviderLabel()
+        } else {
+            "Whisper أوفلاين (whisper.cpp)"
+        }
+
         _state.update {
             it.copy(
                 isAutoDetecting = (it.mode == TasmeeMode.AUTO_BLANK && it.words.isEmpty()),
@@ -219,6 +257,10 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                 listening = it.listening.copy(
                     isListening = true,
                     isMissingApiKey = false,
+                    isMicSignalFlat = false,
+                    isSpeechDetected = false,
+                    recordingElapsedSec = 0,
+                    activeProviderLabel = provider,
                     errorMessage = null
                 )
             )
@@ -233,8 +275,29 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     } else it
                 }
             },
-            onSpeechChunkReady = { wavBytes ->
-                handleSpeechChunk(wavBytes)
+            onSpeechDetectedChanged = { speaking ->
+                _state.update {
+                    if (it.listening.isListening) {
+                        it.copy(listening = it.listening.copy(isSpeechDetected = speaking))
+                    } else it
+                }
+            },
+            onElapsedChanged = { sec ->
+                _state.update {
+                    if (it.listening.isListening) {
+                        it.copy(listening = it.listening.copy(recordingElapsedSec = sec))
+                    } else it
+                }
+            },
+            onSignalFlat = { flat ->
+                _state.update {
+                    if (it.listening.isListening) {
+                        it.copy(listening = it.listening.copy(isMicSignalFlat = flat))
+                    } else it
+                }
+            },
+            onSpeechChunkReady = { wavBytes, isFinalFlush ->
+                handleSpeechChunk(wavBytes, isFinalFlush, activeGen)
             },
             onError = { msg ->
                 _state.update {
@@ -242,6 +305,8 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                         listening = it.listening.copy(
                             isListening = false,
                             audioLevel = 0f,
+                            isSpeechDetected = false,
+                            recordingElapsedSec = 0,
                             errorMessage = msg
                         )
                     )
@@ -250,52 +315,72 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun handleSpeechChunk(wavBytes: ByteArray) {
-        if (!_state.value.listening.isListening) return
+    private fun handleSpeechChunk(wavBytes: ByteArray, isFinalFlush: Boolean, chunkGen: Long) {
+        if (chunkGen != sessionGeneration.get()) return
+        if (!isFinalFlush && !_state.value.listening.isListening) return
+
         val engineMode = _state.value.engineMode
         viewModelScope.launch {
-            _state.update { it.copy(listening = it.listening.copy(isProcessingChunk = true)) }
-            val result = if (engineMode == TasmeeEngineMode.OFFLINE_WHISPER) {
-                val downloaded = modelRepository.getDownloadedModel()
-                val downloadedStatus = downloaded?.let { whisperModelStatuses.value[it.id] } as? WhisperModelDownloadStatus.Downloaded
-                if (downloadedStatus == null) {
-                    WhisperTranscribeResult.Error("يرجى تحميل أحد نماذج Whisper الأوفلاين أولاً.")
+            chunkMutex.withLock {
+                if (chunkGen != sessionGeneration.get()) return@withLock
+                _state.update { it.copy(listening = it.listening.copy(isProcessingChunk = true, errorMessage = null)) }
+                val result = if (engineMode == TasmeeEngineMode.OFFLINE_WHISPER) {
+                    val downloaded = modelRepository.getDownloadedModel()
+                    val downloadedStatus = downloaded?.let { whisperModelStatuses.value[it.id] } as? WhisperModelDownloadStatus.Downloaded
+                    if (downloadedStatus == null) {
+                        WhisperTranscribeResult.Error("يرجى تحميل أحد نماذج Whisper الأوفلاين أولاً.")
+                    } else {
+                        whisperOfflineClient.transcribeWav(downloadedStatus.filePath, wavBytes)
+                    }
                 } else {
-                    whisperOfflineClient.transcribeWav(downloadedStatus.filePath, wavBytes)
+                    whisperOnlineClient.transcribeWav(wavBytes)
                 }
-            } else {
-                whisperOnlineClient.transcribeWav(wavBytes)
-            }
-            when (result) {
-                is WhisperTranscribeResult.MissingApiKey -> {
-                    stopListening()
-                    _state.update {
-                        it.copy(
-                            listening = it.listening.copy(
-                                isProcessingChunk = false,
-                                isMissingApiKey = true,
-                                errorMessage = "أضف مفتاح WHISPER_API_KEY في لوحة الأسرار (Secrets) في AI Studio لتفعيل التسميع الأونلاين."
+
+                if (chunkGen != sessionGeneration.get()) {
+                    _state.update { it.copy(listening = it.listening.copy(isProcessingChunk = false)) }
+                    return@withLock
+                }
+
+                when (result) {
+                    is WhisperTranscribeResult.MissingApiKey -> {
+                        stopListening(flushPendingAudio = false)
+                        _state.update {
+                            it.copy(
+                                listening = it.listening.copy(
+                                    isProcessingChunk = false,
+                                    isMissingApiKey = true,
+                                    errorMessage = "أضف مفتاح WHISPER_API_KEY في لوحة الأسرار (Secrets) في AI Studio لتفعيل التسميع الأونلاين."
+                                )
                             )
-                        )
+                        }
                     }
-                }
-                is WhisperTranscribeResult.Error -> {
-                    _state.update {
-                        it.copy(
-                            listening = it.listening.copy(
-                                isProcessingChunk = false,
-                                errorMessage = result.messageAr
+                    is WhisperTranscribeResult.Error -> {
+                        _state.update {
+                            it.copy(
+                                listening = it.listening.copy(
+                                    isProcessingChunk = false,
+                                    errorMessage = result.messageAr
+                                )
                             )
-                        )
+                        }
                     }
-                }
-                is WhisperTranscribeResult.Success -> {
-                    val transcript = result.text.trim()
-                    if (transcript.isEmpty()) {
-                        _state.update { it.copy(listening = it.listening.copy(isProcessingChunk = false)) }
-                        return@launch
+                    is WhisperTranscribeResult.Success -> {
+                        val transcript = result.text.trim()
+                        if (transcript.isEmpty()) {
+                            _state.update {
+                                it.copy(
+                                    listening = it.listening.copy(
+                                        isProcessingChunk = false,
+                                        errorMessage = if (isFinalFlush) {
+                                            "لم يُلتقط كلام واضح. اقرأ بصوت أعلى قليلاً ثم أعد المحاولة."
+                                        } else null
+                                    )
+                                )
+                            }
+                            return@withLock
+                        }
+                        applyTranscript(transcript)
                     }
-                    applyTranscript(transcript)
                 }
             }
         }
@@ -338,7 +423,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                 allowLeadingBasmalahSkip = (match.surahId != 1 && match.startAyahNumber == 1)
             )
             if (alignment.mistake != null || alignment.completed) {
-                stopListening()
+                stopListening(flushPendingAudio = false)
             }
             _state.update {
                 it.copy(
@@ -375,7 +460,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             allowLeadingBasmalahSkip = (current.currentWordIndex == 0 && current.words.firstOrNull()?.ayahNumber == 1)
         )
         if (alignment.mistake != null || alignment.completed) {
-            stopListening()
+            stopListening(flushPendingAudio = false)
         }
         val currentActiveWord = alignment.updatedWords.getOrNull(
             alignment.nextWordIndex.coerceAtMost((alignment.updatedWords.size - 1).coerceAtLeast(0))
@@ -403,14 +488,20 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun stopListening() {
-        audioRecorder.stop()
+    fun stopListening(flushPendingAudio: Boolean = false) {
+        if (!flushPendingAudio) {
+            sessionGeneration.incrementAndGet()
+        }
+        audioRecorder.stop(flushPendingAudio = flushPendingAudio)
         _state.update {
             it.copy(
                 listening = it.listening.copy(
                     isListening = false,
-                    isProcessingChunk = false,
-                    audioLevel = 0f
+                    isProcessingChunk = if (flushPendingAudio) it.listening.isProcessingChunk else false,
+                    audioLevel = 0f,
+                    isSpeechDetected = false,
+                    isMicSignalFlat = if (flushPendingAudio) it.listening.isMicSignalFlat else false,
+                    recordingElapsedSec = 0
                 )
             )
         }
@@ -491,7 +582,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        audioRecorder.stop()
+        audioRecorder.stop(flushPendingAudio = false)
         whisperOfflineClient.release()
         super.onCleared()
     }

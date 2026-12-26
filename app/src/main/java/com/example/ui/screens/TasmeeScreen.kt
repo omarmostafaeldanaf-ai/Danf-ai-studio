@@ -138,7 +138,7 @@ fun TasmeeScreen(
 
     val triggerMicAction: () -> Unit = {
         if (state.listening.isListening) {
-            tasmeeViewModel.stopListening()
+            tasmeeViewModel.stopListening(flushPendingAudio = true)
         } else {
             val hasMic = ContextCompat.checkSelfPermission(
                 context,
@@ -157,13 +157,13 @@ fun TasmeeScreen(
         if (state.step == TasmeeStep.RECITING) {
             tasmeeViewModel.backToSetup()
         } else {
-            tasmeeViewModel.stopListening()
+            tasmeeViewModel.stopListening(flushPendingAudio = false)
             onBack()
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { tasmeeViewModel.stopListening() }
+        onDispose { tasmeeViewModel.stopListening(flushPendingAudio = false) }
     }
 
     if (state.step == TasmeeStep.SETUP) {
@@ -174,6 +174,7 @@ fun TasmeeScreen(
             anyModelDownloaded = anyModelDownloaded,
             smallestModelSizeMb = smallestModelSizeMb,
             hasOnlineApiKey = tasmeeViewModel.hasOnlineApiKey(),
+            onlineProviderLabel = tasmeeViewModel.onlineProviderLabel(),
             onSelectMode = { tasmeeViewModel.setMode(it) },
             onSelectEngine = { tasmeeViewModel.setEngineMode(it) },
             onOpenSurahPicker = { showSurahPicker = true },
@@ -181,7 +182,7 @@ fun TasmeeScreen(
             onOpenOfflineModels = { showOfflineModelsSheet = true },
             onStartReciting = { tasmeeViewModel.beginRecitationSession() },
             onBack = {
-                tasmeeViewModel.stopListening()
+                tasmeeViewModel.stopListening(flushPendingAudio = false)
                 onBack()
             }
         )
@@ -278,6 +279,13 @@ fun TasmeeScreen(
                 if (state.listening.isMissingApiKey && state.engineMode == TasmeeEngineMode.ONLINE_WHISPER) {
                     CompactStatusStrip(
                         text = "أضف مفتاح WHISPER_API_KEY في لوحة الأسرار (Secrets) في AI Studio لتفعيل Whisper أونلاين.",
+                        isError = false,
+                        onDismiss = null
+                    )
+                }
+                if (state.listening.isMicSignalFlat) {
+                    CompactStatusStrip(
+                        text = "الميكروفون مفتوح لكن لا يصل صوت (الإشارة صامتة). تأكد من صلاحية المايك أو عدم كتمه في الجهاز/المحاكي.",
                         isError = false,
                         onDismiss = null
                     )
@@ -419,6 +427,8 @@ fun TasmeeScreen(
                                     }
                                     Text(
                                         text = when {
+                                            state.listening.isProcessingChunk ->
+                                                "جارٍ تحليل الصوت والتعرف على الآية..."
                                             state.listening.isListening && state.mode == TasmeeMode.AUTO_BLANK ->
                                                 "ابدأ التلاوة وسأتعرف على السورة والآية تلقائياً..."
                                             state.listening.isListening ->
@@ -430,9 +440,24 @@ fun TasmeeScreen(
                                         },
                                         fontFamily = AmiriFontFamily,
                                         fontSize = 16.sp,
-                                        color = textColor.copy(alpha = 0.42f),
+                                        color = textColor.copy(alpha = 0.48f),
                                         textAlign = TextAlign.Center
                                     )
+                                    if (state.listening.lastTranscript.isNotBlank() && state.words.isEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = frameColor.copy(alpha = 0.1f),
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "سمعت: «${state.listening.lastTranscript}» — اقرأ جملة أطول من الآية لتحديد الموضع.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = textColor.copy(alpha = 0.72f),
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             } else {
                                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -627,18 +652,40 @@ fun TasmeeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = when {
-                            state.listening.isProcessingChunk -> "جارٍ التحليل عبر Whisper..."
-                            state.listening.isListening -> "جارٍ الاستماع... اضغط للإيقاف"
-                            state.isPausedOnMistake -> "اضغط على الأحمر للمتشابهات"
-                            else -> "اضغط الميكروفون وابدأ القراءة"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                state.listening.isProcessingChunk -> "جارٍ التحليل عبر Whisper..."
+                                state.listening.isListening -> {
+                                    val elapsed = state.listening.recordingElapsedSec
+                                    val mins = elapsed / 60
+                                    val secs = elapsed % 60
+                                    val secsText = if (secs < 10) "٠${secs.toArabicDigits()}" else secs.toArabicDigits()
+                                    val timerText = "${mins.toArabicDigits()}:$secsText"
+                                    if (state.listening.isSpeechDetected) {
+                                        "تم رصد صوت ($timerText) • اضغط إيقاف للإرسال"
+                                    } else {
+                                        "جارٍ الاستماع ($timerText) • تكلم الآن"
+                                    }
+                                }
+                                state.isPausedOnMistake -> "اضغط على الأحمر للمتشابهات"
+                                else -> "اضغط الميكروفون وابدأ القراءة"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (state.listening.isSpeechDetected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (state.listening.isSpeechDetected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                        if (state.listening.isListening) {
+                            LiveAudioLevelBars(
+                                level = state.listening.audioLevel,
+                                isSpeechDetected = state.listening.isSpeechDetected
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     val pulseScale by animateFloatAsState(
                         targetValue = if (state.listening.isListening) 1f + (state.listening.audioLevel * 0.22f) else 1f,
@@ -830,6 +877,42 @@ private fun CompactStatusStrip(
                     Icon(Icons.Default.Close, contentDescription = "إغلاق", modifier = Modifier.size(16.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveAudioLevelBars(
+    level: Float,
+    isSpeechDetected: Boolean
+) {
+    val activeColor = if (isSpeechDetected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+    }
+    val multipliers = listOf(0.55f, 0.9f, 1.0f, 0.8f, 0.5f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .height(14.dp)
+            .testTag("tasmee_audio_level_bars")
+    ) {
+        multipliers.forEach { mult ->
+            val targetHeight = (3f + (level.coerceIn(0f, 1f) * 11f * mult)).coerceIn(3f, 14f)
+            val animatedHeight by animateFloatAsState(
+                targetValue = targetHeight,
+                animationSpec = tween(durationMillis = 90),
+                label = "levelBar"
+            )
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(animatedHeight.dp)
+                    .clip(CircleShape)
+                    .background(activeColor)
+            )
         }
     }
 }

@@ -68,6 +68,7 @@ fun TasmeeSetupContent(
     anyModelDownloaded: Boolean,
     smallestModelSizeMb: String,
     hasOnlineApiKey: Boolean,
+    onlineProviderLabel: String,
     onSelectMode: (TasmeeMode) -> Unit,
     onSelectEngine: (TasmeeEngineMode) -> Unit,
     onOpenSurahPicker: () -> Unit,
@@ -274,7 +275,11 @@ fun TasmeeSetupContent(
                         icon = Icons.Default.Wifi,
                         title = "أونلاين (Whisper عبر الإنترنت)",
                         subtitle = if (hasOnlineApiKey) {
-                            "متصل وجاهز بأعلى دقة ممكنة للتسميع الفوري."
+                            if (onlineProviderLabel.isNotBlank()) {
+                                "متصل وجاهز ($onlineProviderLabel) بأعلى دقة فورية."
+                            } else {
+                                "متصل وجاهز بأعلى دقة ممكنة للتسميع الفوري."
+                            }
                         } else {
                             "أعلى دقة فورية — يحتاج إضافة WHISPER_API_KEY المجاني من Groq في لوحة الأسرار."
                         },

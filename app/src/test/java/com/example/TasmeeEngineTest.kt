@@ -122,4 +122,19 @@ class TasmeeEngineTest {
         assertTrue(AVAILABLE_WHISPER_OFFLINE_MODELS.all { it.expectedSizeBytes > 50_000_000L })
         assertTrue(AVAILABLE_WHISPER_OFFLINE_MODELS.all { it.downloadUrl.startsWith("https://huggingface.co/") })
     }
+
+    @Test
+    fun downsamplePcm16Mono_resamples48kAnd44kTo16k() {
+        val pcm48k = ByteArray(48_000 * 2) // 1 second at 48 kHz mono 16-bit
+        val outFrom48 = TasmeeAudioRecorder.downsamplePcm16Mono(pcm48k, srcSampleRate = 48_000, dstSampleRate = 16_000)
+        assertEquals(16_000 * 2, outFrom48.size)
+
+        val pcm44k = ByteArray(44_100 * 2) // 1 second at 44.1 kHz mono 16-bit
+        val outFrom44 = TasmeeAudioRecorder.downsamplePcm16Mono(pcm44k, srcSampleRate = 44_100, dstSampleRate = 16_000)
+        assertEquals(16_000 * 2, outFrom44.size)
+
+        val pcm16k = ByteArray(16_000 * 2)
+        val same = TasmeeAudioRecorder.downsamplePcm16Mono(pcm16k, srcSampleRate = 16_000, dstSampleRate = 16_000)
+        assertEquals(pcm16k.size, same.size)
+    }
 }
