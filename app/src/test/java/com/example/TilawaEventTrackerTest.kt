@@ -199,7 +199,7 @@ class TilawaEventTrackerTest {
         assertNotNull(update)
         assertTrue(update!!.shouldFreezeAndStop)
         assertEquals(TasmeeErrorType.OMITTED_WORD, update.mistake!!.errorType)
-        assertEquals("لم تُقرأ هذه الكلمة", update.mistake!!.heardWord)
+        assertEquals("لم تُقرأ هذه الكلمة", update.mistake.heardWord)
         assertEquals(TasmeeWordStatus.MISTAKE, update.words[1].status)
     }
 
@@ -224,7 +224,7 @@ class TilawaEventTrackerTest {
         assertNotNull(checkerSkip)
         assertTrue(checkerSkip!!.shouldFreezeAndStop)
         assertEquals(TasmeeErrorType.SKIPPED_PASSAGE, checkerSkip.mistake!!.errorType)
-        assertEquals("تم تجاوز هذا الموضع", checkerSkip.mistake!!.heardWord)
+        assertEquals("تم تجاوز هذا الموضع", checkerSkip.mistake.heardWord)
 
         // Now test forward relocation skipping 4 words (>= 3 skipped -> SKIPPED_PASSAGE)
         val tracker2 = TilawaEventTracker(fatihaAyahs)
@@ -269,7 +269,7 @@ class TilawaEventTrackerTest {
         assertNotNull(update)
         assertTrue(update!!.shouldFreezeAndStop)
         assertEquals(TasmeeErrorType.ADDED_WORD, update.mistake!!.errorType)
-        assertEquals("كلمة إضافية ليست في الآية", update.mistake!!.heardWord)
+        assertEquals("كلمة إضافية ليست في الآية", update.mistake.heardWord)
     }
 
     @Test
@@ -333,8 +333,8 @@ class TilawaEventTrackerTest {
         assertNotNull(update)
         assertTrue(update!!.shouldFreezeAndStop)
         assertEquals(TasmeeErrorType.WRONG_SEQUENCE, update.mistake!!.errorType)
-        assertEquals(words[1].displayText, update.mistake!!.expectedWord)
-        assertEquals(words[2].displayText, update.mistake!!.heardWord)
+        assertEquals(words[1].displayText, update.mistake.expectedWord)
+        assertEquals(words[2].displayText, update.mistake.heardWord)
     }
 
     @Test
@@ -515,13 +515,13 @@ class TilawaEventTrackerTest {
         assertTrue(TasmeeSensitivity.STRICT.confirmDelayMs < TasmeeSensitivity.BALANCED.confirmDelayMs)
         assertTrue(TasmeeSensitivity.BALANCED.confirmDelayMs < TasmeeSensitivity.RELAXED.confirmDelayMs)
 
-        // Confidence 0.65 triggers in BALANCED (0.60) but NOT in RELAXED (0.72)
+        // Confidence 0.60 triggers in BALANCED (0.56) but NOT in RELAXED (0.68)
         val words = seedFatiha1()
         val balanced = TilawaEventTracker(fatihaAyahs, sensitivity = TasmeeSensitivity.BALANCED)
         balanced.reset(words, 0)
         assertTrue(
             balanced.processEvent(
-                checkerEvent("s1", "confirmed", "wrong_word", WordRef(1, 1, 2), confidence = 0.65),
+                checkerEvent("s1", "confirmed", "wrong_word", WordRef(1, 1, 2), confidence = 0.60),
                 words, 1, false
             )!!.shouldFreezeAndStop
         )
@@ -530,10 +530,86 @@ class TilawaEventTrackerTest {
         relaxed.reset(words, 0)
         assertFalse(
             relaxed.processEvent(
-                checkerEvent("s1", "confirmed", "wrong_word", WordRef(1, 1, 2), confidence = 0.65),
+                checkerEvent("s1", "confirmed", "wrong_word", WordRef(1, 1, 2), confidence = 0.60),
                 words, 1, false
             )!!.shouldFreezeAndStop
         )
+    }
+
+    @Test
+    fun letterMistake_consonantAndVowelChanges_freezeImmediatelyAsMemorizationErrors() {
+        val tracker = TilawaEventTracker(fatihaAyahs, sensitivity = TasmeeSensitivity.BALANCED)
+        val words = seedFatiha1()
+        tracker.reset(words, 0)
+
+        val update = tracker.processEvent(
+            checkerEvent("l1", "confirmed", "consonant_qaf_kaf", WordRef(1, 1, 3), confidence = 0.72),
+            words, 2, false
+        )!!
+        assertTrue(update.shouldFreezeAndStop)
+        assertEquals(TasmeeErrorType.LETTER_MISTAKE, update.mistake!!.errorType)
+        assertEquals("تبديل حرف / تشكيل", update.mistake.errorType.labelAr)
+        assertEquals("نطق مختلف في حرف أو حركة داخل الكلمة", update.mistake.heardWord)
+        assertEquals(TasmeeWordStatus.MISTAKE, update.words[2].status)
+    }
+
+    @Test
+    fun highConfidenceSuspected_freezesImmediatelyWithoutWaitingForConfirmDelay() {
+        val tracker = TilawaEventTracker(fatihaAyahs, sensitivity = TasmeeSensitivity.BALANCED)
+        val words = seedFatiha1()
+        tracker.reset(words, 0)
+
+        val suspected = tracker.processEvent(
+            checkerEvent("fast1", "suspected", "wrong_word", WordRef(1, 1, 2), confidence = 0.82),
+            words, 1, false
+        )!!
+        assertTrue(suspected.shouldFreezeAndStop)
+        assertEquals(TrackingStatus.PAUSED_ON_MISTAKE, suspected.trackingStatus)
+        assertEquals(TasmeeErrorType.WRONG_WORD, suspected.mistake!!.errorType)
+
+        // Follow-up confirmed event with the same id must be deduplicated cleanly.
+        val dup = tracker.processEvent(
+            checkerEvent("fast1", "confirmed", "wrong_word", WordRef(1, 1, 2), confidence = 0.90),
+            suspected.words, 1, false
+        )
+        assertNull(dup)
+    }
+
+    @Test
+    fun continuousMode_doesNotStopAtSurahEndAndEmitsSurahJumpRef() {
+        val tracker = TilawaEventTracker(fatihaAyahs)
+        val words = seedFatiha1()
+        tracker.reset(words, 0)
+
+        // Match last word of passage in continuous mode -> must NOT mark completed
+        val endOfPassage = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = null,
+                observed = listOf(candidate(WordRef(1, 1, 4), WordRef(1, 1, 1), WordRef(1, 1, 4)))
+            ),
+            currentWords = words,
+            currentWordIndex = 0,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+        assertFalse(endOfPassage.completed)
+        assertEquals(TrackingStatus.TRACKING_LOCKED, endOfPassage.trackingStatus)
+
+        // Next word arrives in Surah 2 -> emits surahJumpRef instead of dropping it
+        val nextSurahEvent = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(2, 1, 1),
+                observed = listOf(candidate(WordRef(2, 1, 1)))
+            ),
+            currentWords = endOfPassage.words,
+            currentWordIndex = endOfPassage.currentWordIndex,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+        assertNotNull(nextSurahEvent.surahJumpRef)
+        assertEquals(WordRef(2, 1, 1), nextSurahEvent.surahJumpRef)
     }
 
     @Test

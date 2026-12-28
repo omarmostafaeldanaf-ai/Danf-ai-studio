@@ -38,7 +38,7 @@ class TasmeeAudioRecorder(
         const val SAMPLE_RATE = 16_000
         private const val CHANNELS = 1
         private const val BYTES_PER_SAMPLE = 2
-        private const val READ_CHUNK_MS = 160 // Low-latency 160ms streaming frames (2,560 samples @ 16kHz)
+        private const val READ_CHUNK_MS = 120 // Low-latency 120ms streaming frames (1,920 samples @ 16kHz)
 
         private const val INITIAL_SPEECH_RMS_THRESHOLD = 0.008f
         private const val MIN_ADAPTIVE_THRESHOLD = 0.006f

@@ -20,32 +20,36 @@ enum class TasmeeSensitivity(
     val labelAr: String,
     val descriptionAr: String,
     val minConfidence: Double,
+    val immediateSuspectConfidence: Float,
     val confirmDelayMs: Long,
     val evidenceMs: Int
 ) {
     STRICT(
         id = "strict",
         labelAr = "دقيق",
-        descriptionAr = "تنبيه أسرع عند أدنى اشتباه",
-        minConfidence = 0.50,
-        confirmDelayMs = 400L,
-        evidenceMs = 160
+        descriptionAr = "يرصد تبديل الحروف والتشكيل ويوقفك فوراً",
+        minConfidence = 0.48,
+        immediateSuspectConfidence = 0.68f,
+        confirmDelayMs = 0L,
+        evidenceMs = 80
     ),
     BALANCED(
         id = "balanced",
         labelAr = "متوازن",
-        descriptionAr = "أفضل توازن بين السرعة وقلة التنبيهات الخاطئة",
-        minConfidence = 0.60,
-        confirmDelayMs = 650L,
-        evidenceMs = 240
+        descriptionAr = "توازن سريع لرصد أخطاء الكلمات والحروف",
+        minConfidence = 0.56,
+        immediateSuspectConfidence = 0.76f,
+        confirmDelayMs = 150L,
+        evidenceMs = 120
     ),
     RELAXED(
         id = "relaxed",
         labelAr = "هادئ",
-        descriptionAr = "ينتظر دليلاً صوتياً أقوى قبل التوقف",
-        minConfidence = 0.72,
-        confirmDelayMs = 1_000L,
-        evidenceMs = 360
+        descriptionAr = "ينتظر دليلاً صوتياً أوضح قبل التوقف",
+        minConfidence = 0.68,
+        immediateSuspectConfidence = 0.86f,
+        confirmDelayMs = 350L,
+        evidenceMs = 200
     )
 }
 
@@ -60,14 +64,38 @@ enum class TasmeeErrorType(
     SKIPPED_PASSAGE("skipped_passage", "تجاوز مقطع من الآية", true),
     REPEATED_WORD("repeated_word", "تكرار كلمة", true),
     WRONG_SEQUENCE("wrong_sequence", "ترتيب غير صحيح", true),
+    LETTER_MISTAKE("letter_mistake", "تبديل حرف / تشكيل", true),
     PRONUNCIATION("pronunciation", "ملاحظة نطق وتجويد", false);
 
     companion object {
-        fun fromTilawaErrorClass(raw: String): TasmeeErrorType = when (raw) {
-            "wrong_word" -> WRONG_WORD
-            "omitted_word" -> OMITTED_WORD
-            "added_word" -> ADDED_WORD
-            "skipped_passage" -> SKIPPED_PASSAGE
+        /**
+         * Tilawa v6 letter/vowel substitution classes that must always stay enabled
+         * so 1–2 letter mistakes inside a word are actually detected instead of ignored.
+         */
+        val LETTER_MISTAKE_CLASSES: List<String> = listOf(
+            "short_vowel",
+            "long_vowel",
+            "missing_shadda",
+            "consonant_h_ha",
+            "consonant_ain_hamza",
+            "consonant_sad_sin",
+            "consonant_dad_dal",
+            "consonant_ta_ta",
+            "consonant_qaf_kaf",
+            "consonant_dhal_zay",
+            "consonant_tha_sin",
+            "consonant_zha_dhal",
+            "consonant_kha_ha",
+            "consonant_shin_sin",
+            "consonant_other"
+        )
+
+        fun fromTilawaErrorClass(raw: String): TasmeeErrorType = when {
+            raw == "wrong_word" -> WRONG_WORD
+            raw == "omitted_word" -> OMITTED_WORD
+            raw == "added_word" -> ADDED_WORD
+            raw == "skipped_passage" -> SKIPPED_PASSAGE
+            raw in LETTER_MISTAKE_CLASSES -> LETTER_MISTAKE
             else -> PRONUNCIATION
         }
 
@@ -275,6 +303,7 @@ data class TasmeeSessionState(
     val mode: TasmeeMode = TasmeeMode.RANGE,
     val sensitivity: TasmeeSensitivity = TasmeeSensitivity.BALANCED,
     val enableTajweedHints: Boolean = false,
+    val enableErrorSound: Boolean = true,
     val selectedSurahId: Int = 1,
     val selectedFromAyah: Int = 1,
     val selectedToAyah: Int = 7,

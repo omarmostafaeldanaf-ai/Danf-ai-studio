@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -176,6 +178,7 @@ fun TasmeeScreen(
             onSelectMode = { tasmeeViewModel.setMode(it) },
             onSelectSensitivity = { tasmeeViewModel.setSensitivity(it) },
             onToggleTajweedHints = { tasmeeViewModel.setEnableTajweedHints(it) },
+            onToggleErrorSound = { tasmeeViewModel.setEnableErrorSound(it) },
             onOpenSurahPicker = { showSurahPicker = true },
             onRangeChange = { from, to -> tasmeeViewModel.selectRange(state.selectedSurahId, from, to) },
             onOpenModelInfo = { showModelSheet = true },
@@ -255,6 +258,16 @@ fun TasmeeScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = { tasmeeViewModel.setEnableErrorSound(!state.enableErrorSound) },
+                        modifier = Modifier.testTag("tasmee_sound_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (state.enableErrorSound) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = if (state.enableErrorSound) "كتم صوت تنبيه الخطأ" else "تفعيل صوت تنبيه الخطأ",
+                            tint = if (state.enableErrorSound) MaterialTheme.colorScheme.primary else textColor.copy(alpha = 0.55f)
+                        )
                     }
                     IconButton(
                         onClick = { tasmeeViewModel.resetSession() },
@@ -496,17 +509,30 @@ fun TasmeeScreen(
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
+                        val canContinueNextSurah = (state.detectedSurahId ?: state.selectedSurahId) < 114
+                        if (canContinueNextSurah && state.mode == TasmeeMode.RANGE) {
+                            Button(
+                                onClick = { tasmeeViewModel.continueToNextSurah() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tasmee_next_surah_button")
+                            ) {
+                                Text("السورة التالية", maxLines = 1)
+                            }
+                        }
                         OutlinedButton(
                             onClick = { showSummarySheet = true },
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("التقرير")
+                            Text("التقرير", maxLines = 1)
                         }
-                        OutlinedButton(
-                            onClick = { onOpenQuranPage(state.detectedPage ?: 1) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("المصحف")
+                        if (!canContinueNextSurah || state.mode != TasmeeMode.RANGE) {
+                            OutlinedButton(
+                                onClick = { onOpenQuranPage(state.detectedPage ?: 1) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("المصحف", maxLines = 1)
+                            }
                         }
                     }
                 }

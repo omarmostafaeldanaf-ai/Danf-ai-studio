@@ -74,6 +74,7 @@ fun TasmeeSetupContent(
     onSelectMode: (TasmeeMode) -> Unit,
     onSelectSensitivity: (TasmeeSensitivity) -> Unit,
     onToggleTajweedHints: (Boolean) -> Unit,
+    onToggleErrorSound: (Boolean) -> Unit,
     onOpenSurahPicker: () -> Unit,
     onRangeChange: (fromAyah: Int, toAyah: Int) -> Unit,
     onOpenModelInfo: () -> Unit,
@@ -261,8 +262,8 @@ fun TasmeeSetupContent(
 
                     TasmeeOptionCard(
                         icon = Icons.Default.AutoAwesome,
-                        title = "تلقائي (صفحة مصحف فاضية)",
-                        subtitle = "ابدأ التلاوة من أي موضع وسيتعرف المحرك تلقائياً على السورة والآية والصفحة ويبدأ التتبع.",
+                        title = "تلقائي (متابعة مستمرة بين السور)",
+                        subtitle = "ابدأ التلاوة من أي موضع وسيتعرف المحرك على السورة والآية ويكمل معك تلقائياً للسورة التالية دون توقف.",
                         selected = state.mode == TasmeeMode.AUTO_BLANK,
                         onClick = { onSelectMode(TasmeeMode.AUTO_BLANK) },
                         testTag = "tasmee_setup_mode_auto"
@@ -382,6 +383,43 @@ fun TasmeeSetupContent(
                                 checked = state.enableTajweedHints,
                                 onCheckedChange = onToggleTajweedHints,
                                 modifier = Modifier.testTag("tasmee_tajweed_switch")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "صوت تنبيه عند الخطأ",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "إصدار نغمة تنبيه واهتزاز خفيف فور رصد أي خطأ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = state.enableErrorSound,
+                                onCheckedChange = onToggleErrorSound,
+                                modifier = Modifier.testTag("tasmee_error_sound_switch")
                             )
                         }
                     }

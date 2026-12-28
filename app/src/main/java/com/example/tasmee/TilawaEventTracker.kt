@@ -24,7 +24,8 @@ data class TrackerUpdate(
     val pronunciationHint: TasmeePronunciationHint? = null,
     val shouldFreezeAndStop: Boolean = false,
     val completed: Boolean = false,
-    val autoLockMatch: AutoLockRequest? = null
+    val autoLockMatch: AutoLockRequest? = null,
+    val surahJumpRef: WordRef? = null
 )
 
 data class AutoLockRequest(
@@ -76,9 +77,16 @@ class TilawaEventTracker(
         event: TilawaEvent,
         currentWords: List<TasmeeWord>,
         currentWordIndex: Int,
-        isAutoBlankUnseeded: Boolean
+        isAutoBlankUnseeded: Boolean,
+        isContinuousAcrossSurahs: Boolean = false
     ): TrackerUpdate? = when (event) {
-        is TilawaEvent.Position -> handlePosition(event, currentWords, currentWordIndex, isAutoBlankUnseeded)
+        is TilawaEvent.Position -> handlePosition(
+            event = event,
+            currentWords = currentWords,
+            currentWordIndex = currentWordIndex,
+            isAutoBlankUnseeded = isAutoBlankUnseeded,
+            isContinuousAcrossSurahs = isContinuousAcrossSurahs
+        )
         is TilawaEvent.Checker -> handleChecker(event, currentWords, currentWordIndex)
         is TilawaEvent.Capabilities -> null
         is TilawaEvent.Other -> null
@@ -88,7 +96,8 @@ class TilawaEventTracker(
         event: TilawaEvent.Position,
         currentWords: List<TasmeeWord>,
         currentWordIndex: Int,
-        isAutoBlankUnseeded: Boolean
+        isAutoBlankUnseeded: Boolean,
+        isContinuousAcrossSurahs: Boolean
     ): TrackerUpdate {
         val stateName = event.state
         val mutable = currentWords.toMutableList()
@@ -173,8 +182,30 @@ class TilawaEventTracker(
                 )
             }
             "locked", "pass" -> {
-                // Determine exact word span from observed candidate + expected pointer
                 val topCandidate = event.observed.firstOrNull()
+                val rawAnchorRef = topCandidate?.spanStart
+                    ?: topCandidate?.word
+                    ?: event.expected
+
+                // Continuous mode: seamlessly follow the reciter into the next Surah or ayah window.
+                if (isContinuousAcrossSurahs && rawAnchorRef != null && indexOf(rawAnchorRef) == null) {
+                    val lastLoadedWord = mutable.lastOrNull()
+                    val isDifferentSurah = lastLoadedWord != null && rawAnchorRef.surah != lastLoadedWord.surahId
+                    val isAheadInSameSurah = lastLoadedWord != null &&
+                        rawAnchorRef.surah == lastLoadedWord.surahId &&
+                        rawAnchorRef.ayah > lastLoadedWord.ayahNumber
+                    if (isDifferentSurah || isAheadInSameSurah) {
+                        return TrackerUpdate(
+                            words = mutable,
+                            currentWordIndex = currentWordIndex,
+                            trackingStatus = TrackingStatus.TRACKING_LOCKED,
+                            statusNoteAr = "انتقال تلقائي للسورة التالية...",
+                            surahJumpRef = rawAnchorRef
+                        )
+                    }
+                }
+
+                // Determine exact word span from observed candidate + expected pointer
                 val observedStartIdx = topCandidate?.spanStart?.let(::indexOf)
                     ?: topCandidate?.word?.let(::indexOf)
                 val observedEndIdx = topCandidate?.spanEnd?.let(::indexOf)
@@ -318,10 +349,12 @@ class TilawaEventTracker(
 
                 val lastStatus = mutable.lastOrNull()?.status
                 val lastConfirmed = lastStatus == TasmeeWordStatus.MATCHED || lastStatus == TasmeeWordStatus.REVEALED_BY_HINT
-                val isCompleted = mutable.isNotEmpty() && lastConfirmed && openSuspectedById.isEmpty() && (
+                val isSurahEndReached = mutable.isNotEmpty() && lastConfirmed && openSuspectedById.isEmpty() && (
                     (event.expected == null && maxReachedIndex >= mutable.lastIndex) ||
                         nextIndex >= mutable.size
                     )
+                // In continuous AUTO_BLANK mode, never stop at the end of a Surah; wait for next Surah.
+                val isCompleted = isSurahEndReached && !isContinuousAcrossSurahs
 
                 val activeWord = mutable.getOrNull(nextIndex.coerceAtMost(mutable.lastIndex))
                 val metaAyah = activeWord?.let { w ->
@@ -341,6 +374,7 @@ class TilawaEventTracker(
                     },
                     statusNoteAr = when {
                         isCompleted -> "أتممت التسميع بنجاح"
+                        isSurahEndReached && isContinuousAcrossSurahs -> "أتممت السورة — أكمل إلى السورة التالية..."
                         openSuspectedById.isNotEmpty() -> "جارٍ التحقق من كلمة..."
                         else -> "جارٍ المتابعة كلمةً بكلمة..."
                     },
@@ -401,6 +435,29 @@ class TilawaEventTracker(
         when (event.state) {
             "suspected" -> {
                 if (confidence < sensitivity.minConfidence * 0.75f) return null
+                // Freeze immediately on high-confidence suspected errors so the reciter doesn't keep going past the mistake.
+                if (confidence >= sensitivity.immediateSuspectConfidence && reportedMistakeIds.add(event.id)) {
+                    openSuspectedById.remove(event.id)
+                    mutable[wordIdx] = targetWord.copy(status = TasmeeWordStatus.MISTAKE)
+                    val heardDisplay = formatObservedLabel(event.observed, errorType)
+                    val mistake = buildMistakeInfo(
+                        id = event.id,
+                        word = targetWord,
+                        errorType = errorType,
+                        errorDetailAr = detailAr,
+                        heardWord = heardDisplay,
+                        confidence = confidence
+                    )
+                    return TrackerUpdate(
+                        words = mutable,
+                        currentWordIndex = wordIdx,
+                        detectedPage = targetWord.page,
+                        trackingStatus = TrackingStatus.PAUSED_ON_MISTAKE,
+                        statusNoteAr = "${errorType.labelAr} في «${targetWord.displayText}»",
+                        mistake = mistake,
+                        shouldFreezeAndStop = true
+                    )
+                }
                 openSuspectedById[event.id] = targetWord
                 if (mutable[wordIdx].status != TasmeeWordStatus.MATCHED && mutable[wordIdx].status != TasmeeWordStatus.MISTAKE) {
                     mutable[wordIdx] = targetWord.copy(status = TasmeeWordStatus.SUSPECTED)
@@ -524,6 +581,9 @@ class TilawaEventTracker(
             }
             errorType == TasmeeErrorType.WRONG_WORD -> {
                 if (looksArabic) cleaned else "كلمة مختلفة عن الموضع المتوقع"
+            }
+            errorType == TasmeeErrorType.LETTER_MISTAKE -> {
+                if (looksArabic) cleaned else "نطق مختلف في حرف أو حركة داخل الكلمة"
             }
             looksArabic -> cleaned
             else -> errorType.labelAr

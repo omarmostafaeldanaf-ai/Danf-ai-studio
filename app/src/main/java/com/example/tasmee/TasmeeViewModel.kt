@@ -36,6 +36,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     private val quranRepository = QuranRepository(application)
     private val audioRecorder = TasmeeAudioRecorder(application)
     private val engineManager = TilawaEngineManager(application)
+    private val alertPlayer = TasmeeAlertPlayer(application)
 
     private val sessionMutex = Mutex()
     private val sessionGeneration = AtomicLong(0L)
@@ -88,6 +89,18 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setEnableTajweedHints(enabled: Boolean) {
         _state.update { it.copy(enableTajweedHints = enabled) }
+    }
+
+    fun setEnableErrorSound(enabled: Boolean) {
+        _state.update { it.copy(enableErrorSound = enabled) }
+    }
+
+    fun continueToNextSurah() {
+        val currentSurahId = _state.value.detectedSurahId ?: _state.value.selectedSurahId
+        val nextSurah = _surahs.value.firstOrNull { it.id == currentSurahId + 1 } ?: return
+        selectRange(nextSurah.id, 1, nextSurah.ayahs.size.coerceAtLeast(1))
+        beginRecitationSession()
+        startOrResumeListening()
     }
 
     fun selectRange(surahId: Int, fromAyah: Int, toAyah: Int) {
@@ -277,15 +290,8 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                             toAyah = latest.selectedToAyah
                         )
                         engine.startMemorization(passage, policy)
-                    } else if (retryFromAyah != null && latest.detectedSurahId != null && latest.words.isNotEmpty()) {
-                        val endAyah = latest.words.last().ayahNumber.coerceAtLeast(retryFromAyah)
-                        val passage = Passage(
-                            surah = latest.detectedSurahId,
-                            fromAyah = retryFromAyah,
-                            toAyah = endAyah
-                        )
-                        engine.startMemorization(passage, policy)
                     } else {
+                        // AUTO_BLANK always uses free recitation so transitioning across Surahs never stops.
                         engine.startFreeRecitation(policy)
                     }
                     activeSession = s
@@ -327,9 +333,9 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            // Bounded FIFO audio channel prevents UI blocking & keeps frames in strict order.
+            // Tight bounded FIFO queue prevents multi-second audio lag behind live speech.
             val frameChannel = Channel<Pair<FloatArray, Int>>(
-                capacity = 64,
+                capacity = 16,
                 onBufferOverflow = BufferOverflow.DROP_OLDEST
             )
             audioChannel = frameChannel
@@ -441,33 +447,38 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
         if (current.isPausedOnMistake || current.isSessionCompleted) return
         val tracker = activeTracker ?: return
 
-        val isAutoUnseeded = current.mode == TasmeeMode.AUTO_BLANK && current.words.isEmpty()
+        val isAutoBlank = current.mode == TasmeeMode.AUTO_BLANK
+        val isAutoUnseeded = isAutoBlank && current.words.isEmpty()
         val update = tracker.processEvent(
             event = event,
             currentWords = current.words,
             currentWordIndex = current.currentWordIndex,
-            isAutoBlankUnseeded = isAutoUnseeded
+            isAutoBlankUnseeded = isAutoUnseeded,
+            isContinuousAcrossSurahs = isAutoBlank
         ) ?: return
 
-        // If AUTO_BLANK just locked onto a verse, seed the exact passage from our trusted quran_uthmani.json!
-        val autoLock = update.autoLockMatch
-        if (autoLock != null && isAutoUnseeded) {
-            val surah = _surahs.value.firstOrNull { it.id == autoLock.surahId } ?: return
+        // AUTO_BLANK lock or seamless jump to the next Surah / ayah window without stopping the mic.
+        val jumpTarget = update.autoLockMatch?.let { Triple(it.surahId, it.ayahNumber, true) }
+            ?: update.surahJumpRef?.let { Triple(it.surah, it.ayah, false) }
+        if (jumpTarget != null) {
+            val (targetSurahId, targetAyahNumber, isInitialLock) = jumpTarget
+            val surah = _surahs.value.firstOrNull { it.id == targetSurahId } ?: return
             val passageAyahs = surah.ayahs
-                .filter { it.numberInSurah >= autoLock.ayahNumber }
-                .take(25)
+                .filter { it.numberInSurah >= targetAyahNumber }
+                .take(45)
             val firstAyah = passageAyahs.firstOrNull() ?: return
             val seededWords = TasmeeEngine.tokenizeAyahs(passageAyahs)
             tracker.reset(seededWords, 0)
 
-            // Re-apply the exact locking event onto the freshly seeded words so highlighting is instantaneous!
             val postLockUpdate = tracker.processEvent(
                 event = event,
                 currentWords = seededWords,
                 currentWordIndex = 0,
-                isAutoBlankUnseeded = false
+                isAutoBlankUnseeded = false,
+                isContinuousAcrossSurahs = isAutoBlank
             )
 
+            val previousMatched = if (isInitialLock) 0 else current.totalMatchedWords
             _state.update {
                 it.copy(
                     detectedSurahId = firstAyah.surahId,
@@ -479,17 +490,24 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     showBasmalahBeforeFirstAyah = (firstAyah.showBasmalahBefore && firstAyah.surahId != 1 && firstAyah.surahId != 9),
                     words = postLockUpdate?.words ?: seededWords,
                     currentWordIndex = postLockUpdate?.currentWordIndex ?: 0,
-                    totalMatchedWords = postLockUpdate?.newlyMatchedCount ?: 0,
+                    totalMatchedWords = previousMatched + (postLockUpdate?.newlyMatchedCount ?: 0),
                     listening = it.listening.copy(
                         trackingStatus = postLockUpdate?.trackingStatus ?: TrackingStatus.TRACKING_LOCKED,
-                        statusNoteAr = "تم تحديد ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                        statusNoteAr = if (isInitialLock) {
+                            "تم تحديد ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                        } else {
+                            "تم الانتقال تلقائياً إلى ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                        }
                     )
                 )
             }
             return
         }
 
-        if (update.shouldFreezeAndStop || update.completed) {
+        if (update.shouldFreezeAndStop) {
+            stopListening()
+            alertPlayer.playMistakeAlert(playSound = current.enableErrorSound, vibrate = true)
+        } else if (update.completed) {
             stopListening()
         }
 
@@ -669,7 +687,8 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
         pronunciation = if (enableTajweedHints) {
             SessionPolicy.Pronunciation.All
         } else {
-            SessionPolicy.Pronunciation.Only(emptyList())
+            // Always keep consonant/vowel letter-change checks enabled so 1–2 letter errors are caught!
+            SessionPolicy.Pronunciation.Only(TasmeeErrorType.LETTER_MISTAKE_CLASSES)
         }
     )
 
