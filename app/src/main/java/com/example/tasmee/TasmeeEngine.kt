@@ -201,6 +201,7 @@ object TasmeeEngine {
                         surahId = ayah.surahId,
                         surahName = ayah.surahName,
                         ayahNumber = ayah.numberInSurah,
+                        wordNumberInAyah = pos + 1,
                         page = ayah.page,
                         displayText = rawWord.trim(),
                         normalizedText = normalizeWord(rawWord),

@@ -157,6 +157,35 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure WHISPER_API_KEY from GitHub Secrets
+        id: whisper_secret
+        env:
+          WHISPER_API_KEY: ${{ secrets.WHISPER_API_KEY }}
+        run: |
+          CONFIGURED="$(python3 - <<'PY'
+          import os
+          raw = os.environ.get("WHISPER_API_KEY", "").strip()
+          raw = raw.replace("\r", "").replace("\n", "").strip()
+          if len(raw) >= 2 and ((raw[0] == '"' and raw[-1] == '"') or (raw[0] == "'" and raw[-1] == "'")):
+              raw = raw[1:-1].strip()
+          if raw and raw != "MY_WHISPER_API_KEY":
+              with open(".env", "w", encoding="utf-8") as f:
+                  f.write(f"WHISPER_API_KEY={raw}\n")
+              os.chmod(".env", 0o600)
+              print("true")
+          else:
+              if os.path.exists(".env"):
+                  os.remove(".env")
+              print("false")
+          PY
+          )"
+          echo "configured=${CONFIGURED}" >> "$GITHUB_OUTPUT"
+          if [ "$CONFIGURED" = "true" ]; then
+            echo "WHISPER_API_KEY configured in .env for this build (value hidden)."
+          else
+            echo "::warning::WHISPER_API_KEY GitHub Secret is not set; online Tasmee will be disabled in this APK."
+          fi
+
       - name: Run unit tests (optional)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests == true }}
         run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
@@ -497,6 +526,10 @@ jobs:
           make_latest: "true"
           generate_release_notes: true
 
+      - name: Clean up temporary secrets
+        if: always()
+        run: rm -f .env my-upload-key.jks
+
       - name: Write build summary
         if: always()
         run: |
@@ -509,6 +542,11 @@ jobs:
               echo "- ✅ **Release APK**: \`AlDanaf-release.apk\`"
               echo "- 🏷️ **الإصدار الفعلي داخل الـ APK**: \`${{ steps.build_release.outputs.apk_version_name }}\` (build \`${{ steps.build_release.outputs.apk_version_code }}\`)"
               echo "- 🔒 **SHA-256**: \`${{ steps.build_release.outputs.apk_sha256 }}\`"
+            fi
+            if [ "${{ steps.whisper_secret.outputs.configured }}" = "true" ]; then
+              echo "- 🎙️ **التسميع الأونلاين (Whisper)**: ✅ تم تضمين \`WHISPER_API_KEY\` من GitHub Secrets"
+            else
+              echo "- 🎙️ **التسميع الأونلاين (Whisper)**: ⚠️ مفتاح \`WHISPER_API_KEY\` غير مضبوط في GitHub Secrets"
             fi
             if [ "${{ steps.build_release.outputs.publish_release }}" = "true" ]; then
               echo "- 🚀 **GitHub Release**: تم نشر \`${{ steps.build_release.outputs.release_tag }}\` مع ملف \`version.json\` تلقائياً."

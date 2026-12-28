@@ -32,16 +32,17 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -50,33 +51,39 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Surah
 import com.example.data.model.toArabicDigits
-import com.example.tasmee.TasmeeEngineMode
+import com.example.tasmee.TILAWA_V6_LITE_TOTAL_MB_TEXT
 import com.example.tasmee.TasmeeMode
+import com.example.tasmee.TasmeeSensitivity
 import com.example.tasmee.TasmeeSessionState
+import com.example.tasmee.TilawaInitState
 import com.example.ui.theme.AmiriFontFamily
+import java.util.Locale
 
 @Composable
 fun TasmeeSetupContent(
     state: TasmeeSessionState,
+    initState: TilawaInitState,
     selectedSurah: Surah?,
     maxAyahInSurah: Int,
-    anyModelDownloaded: Boolean,
-    smallestModelSizeMb: String,
-    hasOnlineApiKey: Boolean,
-    onlineProviderLabel: String,
     onSelectMode: (TasmeeMode) -> Unit,
-    onSelectEngine: (TasmeeEngineMode) -> Unit,
+    onSelectSensitivity: (TasmeeSensitivity) -> Unit,
+    onToggleTajweedHints: (Boolean) -> Unit,
     onOpenSurahPicker: () -> Unit,
     onRangeChange: (fromAyah: Int, toAyah: Int) -> Unit,
-    onOpenOfflineModels: () -> Unit,
+    onOpenModelInfo: () -> Unit,
+    onPrepareEngine: () -> Unit,
     onStartReciting: () -> Unit,
     onBack: () -> Unit
 ) {
+    val isReadyOffline = initState is TilawaInitState.Ready ||
+        (initState is TilawaInitState.NotLoaded && initState.isCachedOnDevice)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -103,14 +110,14 @@ fun TasmeeSetupContent(
                 Spacer(modifier = Modifier.width(4.dp))
                 Column {
                     Text(
-                        text = "التسميع القرآني",
+                        text = "التسميع الذكي",
                         fontFamily = AmiriFontFamily,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "اختر طريقة التسميع ومحرّك الصوت قبل فتح صفحة المصحف",
+                        text = "يتابع تلاوتك كلمةً بكلمة أوفلاين عبر محرك Tilawa v6",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -119,13 +126,13 @@ fun TasmeeSetupContent(
                 }
             }
             IconButton(
-                onClick = onOpenOfflineModels,
+                onClick = onOpenModelInfo,
                 modifier = Modifier.testTag("tasmee_setup_models_button")
             ) {
                 Icon(
-                    imageVector = Icons.Default.CloudDownload,
-                    contentDescription = "إدارة نماذج أوفلاين",
-                    tint = if (anyModelDownloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (isReadyOffline) Icons.Default.OfflinePin else Icons.Default.CloudDownload,
+                    contentDescription = "حالة نموذج Tilawa v6",
+                    tint = if (isReadyOffline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -144,7 +151,7 @@ fun TasmeeSetupContent(
                     .widthIn(max = 640.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Step 1: Recitation Mode (Auto vs Range)
+                // Step 1: Recitation Mode (Range vs Auto-Blank)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "١. اختر طريقة التسميع",
@@ -154,18 +161,9 @@ fun TasmeeSetupContent(
                     )
 
                     TasmeeOptionCard(
-                        icon = Icons.Default.AutoAwesome,
-                        title = "تلقائي (صفحة مصحف فاضية)",
-                        subtitle = "تفتح صفحة مصحف بيضاء، وبمجرد أن تبدأ التلاوة يتعرف التطبيق على السورة والصفحة والآية ويملأ البيانات تلقائياً.",
-                        selected = state.mode == TasmeeMode.AUTO_BLANK,
-                        onClick = { onSelectMode(TasmeeMode.AUTO_BLANK) },
-                        testTag = "tasmee_setup_mode_auto"
-                    )
-
-                    TasmeeOptionCard(
                         icon = Icons.Default.Tune,
                         title = "محدد (سورة وآيات)",
-                        subtitle = "اختر السورة والآيات مسبقاً لتفتح صفحة المصحف ببيانات السورة والجزء والصفحة جاهزة، بينما يظل موضع النص فارغاً حتى تقرأ.",
+                        subtitle = "اختر السورة والآيات مسبقاً لتدقيق الحفظ وإيقافك فوراً عند أي خطأ مع بقاء الصفحة فارغة حتى تقرأ.",
                         selected = state.mode == TasmeeMode.RANGE,
                         onClick = { onSelectMode(TasmeeMode.RANGE) },
                         testTag = "tasmee_setup_mode_range"
@@ -260,87 +258,157 @@ fun TasmeeSetupContent(
                             }
                         }
                     }
+
+                    TasmeeOptionCard(
+                        icon = Icons.Default.AutoAwesome,
+                        title = "تلقائي (صفحة مصحف فاضية)",
+                        subtitle = "ابدأ التلاوة من أي موضع وسيتعرف المحرك تلقائياً على السورة والآية والصفحة ويبدأ التتبع.",
+                        selected = state.mode == TasmeeMode.AUTO_BLANK,
+                        onClick = { onSelectMode(TasmeeMode.AUTO_BLANK) },
+                        testTag = "tasmee_setup_mode_auto"
+                    )
                 }
 
-                // Step 2: Engine Mode (Online vs Offline Whisper)
+                // Step 2: Offline Engine Status (Tilawa v6 Lite)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "٢. اختر وضع الصوت (Whisper)",
+                        text = "٢. محرّك التعرّف المحلي (أوفلاين بالكامل)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
 
-                    TasmeeOptionCard(
-                        icon = Icons.Default.Wifi,
-                        title = "أونلاين (Whisper عبر الإنترنت)",
-                        subtitle = if (hasOnlineApiKey) {
-                            if (onlineProviderLabel.isNotBlank()) {
-                                "متصل وجاهز ($onlineProviderLabel) بأعلى دقة فورية."
-                            } else {
-                                "متصل وجاهز بأعلى دقة ممكنة للتسميع الفوري."
+                    TilawaEngineStatusCard(
+                        initState = initState,
+                        onPrepareEngine = onPrepareEngine,
+                        onOpenDetails = onOpenModelInfo
+                    )
+                }
+
+                // Step 3: Sensitivity & Tajweed Options
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "٣. دقة رصد الأخطاء",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TasmeeSensitivity.entries.forEach { level ->
+                            val selected = state.sensitivity == level
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.24f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectSensitivity(level) }
+                                    .testTag("tasmee_sensitivity_${level.id}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = level.labelAr,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
-                        } else {
-                            "أعلى دقة فورية — يحتاج إضافة WHISPER_API_KEY المجاني من Groq في لوحة الأسرار."
-                        },
-                        selected = state.engineMode == TasmeeEngineMode.ONLINE_WHISPER,
-                        onClick = { onSelectEngine(TasmeeEngineMode.ONLINE_WHISPER) },
-                        testTag = "tasmee_setup_engine_online"
-                    )
-
-                    TasmeeOptionCard(
-                        icon = Icons.Default.WifiOff,
-                        title = if (anyModelDownloaded) {
-                            "أوفلاين (النموذج محمَّل)"
-                        } else {
-                            "أوفلاين (تحميل النموذج • يبدأ من $smallestModelSizeMb م.ب)"
-                        },
-                        subtitle = "حمّل نموذج Tarteel القرآني المضغوط (٥٥.٣ م.ب أو ٥٩.٧ م.ب) لحفظه على جهازك.",
-                        selected = state.engineMode == TasmeeEngineMode.OFFLINE_WHISPER,
-                        onClick = { onSelectEngine(TasmeeEngineMode.OFFLINE_WHISPER) },
-                        testTag = "tasmee_setup_engine_offline"
-                    )
-
-                    AnimatedVisibility(visible = state.engineMode == TasmeeEngineMode.OFFLINE_WHISPER) {
-                        OutlinedButton(
-                            onClick = onOpenOfflineModels,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("tasmee_setup_download_models_button")
-                        ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                if (anyModelDownloaded) "إدارة النماذج المحمَّلة" else "عرض وتحميل النماذج (توضيح المساحة)"
-                            )
                         }
                     }
 
-                    if (state.engineMode == TasmeeEngineMode.OFFLINE_WHISPER) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = state.sensitivity.descriptionAr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    Icons.Default.Info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "تنبيهات النطق والتجويد",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "يعمل التسميع أوفلاين مباشرة على هاتفك بدون إنترنت عبر محرك whisper.cpp المدمج بعد تحميل النموذج لمرة واحدة (الأفضل على هواتف arm64-v8a).",
+                                    text = "إشعارات لطيفة غير موقِفة للغنة والمد والقلقلة ومخارج الحروف",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = state.enableTajweedHints,
+                                onCheckedChange = onToggleTajweedHints,
+                                modifier = Modifier.testTag("tasmee_tajweed_switch")
+                            )
                         }
+                    }
+                }
+
+                // Riwayah & integrity notice
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "يدعم رواية حفص عن عاصم. يعمل التعرف محلياً بالكامل بدون إنترنت أو مفاتيح API أو اشتراكات، مع عرض نص المصحف الأصلي من قاعدة التطبيق كما هو.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     }
                 }
 
@@ -382,6 +450,135 @@ fun TasmeeSetupContent(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TilawaEngineStatusCard(
+    initState: TilawaInitState,
+    onPrepareEngine: () -> Unit,
+    onOpenDetails: () -> Unit
+) {
+    val isReady = initState is TilawaInitState.Ready ||
+        (initState is TilawaInitState.NotLoaded && initState.isCachedOnDevice)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (isReady) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = 1.2.dp,
+            color = if (isReady) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tilawa_engine_status_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isReady) Icons.Default.OfflinePin else Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            tint = if (isReady) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Tilawa v6 Lite (مجاني وأوفلاين)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = when (initState) {
+                            is TilawaInitState.Ready -> "جاهز للعمل أوفلاين بدون إنترنت • حفص عن عاصم"
+                            is TilawaInitState.NotLoaded -> if (initState.isCachedOnDevice) {
+                                "الملفات محفوظة على جهازك (${TILAWA_V6_LITE_TOTAL_MB_TEXT} م.ب) وجاهزة أوفلاين"
+                            } else {
+                                "تحميل لمرة واحدة (${TILAWA_V6_LITE_TOTAL_MB_TEXT} م.ب) ثم يعمل أوفلاين بالكامل"
+                            }
+                            is TilawaInitState.Loading -> initState.stageAr
+                            is TilawaInitState.Failed -> initState.messageAr
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (initState is TilawaInitState.Failed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+
+            if (initState is TilawaInitState.Loading) {
+                val dlMb = String.format(Locale.US, "%.1f", initState.loadedBytes / (1024.0 * 1024.0))
+                val totalMb = String.format(Locale.US, "%.1f", initState.totalBytes / (1024.0 * 1024.0))
+                val pct = (initState.progress * 100f).toInt().coerceIn(0, 100)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { initState.progress.coerceIn(0.02f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(CircleShape)
+                    )
+                    Text(
+                        text = if (initState.loadedBytes > 0L) "$dlMb / $totalMb م.ب ($pct%)" else "جارٍ التحضير...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (initState is TilawaInitState.NotLoaded && !initState.isCachedOnDevice || initState is TilawaInitState.Failed) {
+                    Button(
+                        onClick = onPrepareEngine,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("tilawa_download_now_button")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (initState is TilawaInitState.Failed) "إعادة المحاولة" else "تجهيز النموذج الآن")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenDetails,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("tilawa_model_details_button")
+                ) {
+                    Text("التفاصيل والتراخيص")
                 }
             }
         }

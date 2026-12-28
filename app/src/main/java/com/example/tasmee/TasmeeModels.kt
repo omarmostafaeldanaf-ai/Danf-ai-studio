@@ -5,24 +5,106 @@ import com.example.data.model.Ayah
 enum class TasmeeMode(val id: String, val labelAr: String, val subtitleAr: String) {
     AUTO_BLANK(
         id = "auto_blank",
-        labelAr = "تلقائي (صفحة بيضاء)",
-        subtitleAr = "ابدأ التلاوة في أي موضع وسيتعرف التطبيق على السورة والآية تلقائياً"
+        labelAr = "تلقائي (صفحة مصحف فاضية)",
+        subtitleAr = "ابدأ التلاوة في أي موضع وسيتعرف المحرك على السورة والآية تلقائياً"
     ),
     RANGE(
         id = "range",
-        labelAr = "نطاق محدد",
+        labelAr = "محدد (سورة وآيات)",
         subtitleAr = "اختر السورة ومن آية إلى آية للتسميع المركز"
     )
 }
 
-enum class TasmeeEngineMode(val id: String, val labelAr: String) {
-    ONLINE_WHISPER("online", "Whisper أونلاين"),
-    OFFLINE_WHISPER("offline", "Whisper أوفلاين")
+enum class TasmeeSensitivity(
+    val id: String,
+    val labelAr: String,
+    val descriptionAr: String,
+    val minConfidence: Double,
+    val confirmDelayMs: Long,
+    val evidenceMs: Int
+) {
+    STRICT(
+        id = "strict",
+        labelAr = "دقيق",
+        descriptionAr = "تنبيه أسرع عند أدنى اشتباه",
+        minConfidence = 0.50,
+        confirmDelayMs = 400L,
+        evidenceMs = 160
+    ),
+    BALANCED(
+        id = "balanced",
+        labelAr = "متوازن",
+        descriptionAr = "أفضل توازن بين السرعة وقلة التنبيهات الخاطئة",
+        minConfidence = 0.60,
+        confirmDelayMs = 650L,
+        evidenceMs = 240
+    ),
+    RELAXED(
+        id = "relaxed",
+        labelAr = "هادئ",
+        descriptionAr = "ينتظر دليلاً صوتياً أقوى قبل التوقف",
+        minConfidence = 0.72,
+        confirmDelayMs = 1_000L,
+        evidenceMs = 360
+    )
+}
+
+enum class TasmeeErrorType(
+    val id: String,
+    val labelAr: String,
+    val isMemorizationError: Boolean
+) {
+    WRONG_WORD("wrong_word", "كلمة خاطئة", true),
+    OMITTED_WORD("omitted_word", "كلمة ساقطة", true),
+    ADDED_WORD("added_word", "كلمة زائدة", true),
+    SKIPPED_PASSAGE("skipped_passage", "تجاوز مقطع من الآية", true),
+    REPEATED_WORD("repeated_word", "تكرار كلمة", true),
+    WRONG_SEQUENCE("wrong_sequence", "ترتيب غير صحيح", true),
+    PRONUNCIATION("pronunciation", "ملاحظة نطق وتجويد", false);
+
+    companion object {
+        fun fromTilawaErrorClass(raw: String): TasmeeErrorType = when (raw) {
+            "wrong_word" -> WRONG_WORD
+            "omitted_word" -> OMITTED_WORD
+            "added_word" -> ADDED_WORD
+            "skipped_passage" -> SKIPPED_PASSAGE
+            else -> PRONUNCIATION
+        }
+
+        fun arabicDetailForClass(raw: String): String = when (raw) {
+            "wrong_word" -> "استبدال كلمة بأخرى"
+            "omitted_word" -> "نسيان كلمة من الآية"
+            "added_word" -> "زيادة كلمة ليست في الآية"
+            "skipped_passage" -> "الانتقال لموضع لاحق وتجاوز كلمات"
+            "short_vowel" -> "تشكيل / حركة قصيرة"
+            "long_vowel" -> "مدّ / حركة طويلة"
+            "vowel_length" -> "مقدار المد"
+            "consonant_h_ha" -> "التمييز بين الهاء والحاء"
+            "consonant_ain_hamza" -> "التمييز بين العين والهمزة"
+            "consonant_sad_sin" -> "التمييز بين الصاد والسين"
+            "consonant_dad_dal" -> "التمييز بين الضاد والدال"
+            "consonant_ta_ta" -> "التمييز بين الطاء والتاء"
+            "consonant_qaf_kaf" -> "التمييز بين القاف والكاف"
+            "consonant_dhal_zay" -> "التمييز بين الذال والزاي"
+            "consonant_tha_sin" -> "التمييز بين الثاء والسين"
+            "consonant_zha_dhal" -> "التمييز بين الظاء والذال"
+            "consonant_kha_ha" -> "التمييز بين الخاء والحاء"
+            "consonant_shin_sin" -> "التمييز بين الشين والسين"
+            "consonant_other" -> "مخرج حرف"
+            "missing_shadda" -> "تشديد ناقص"
+            "madd_natural" -> "مد طبيعي"
+            "tafkheem" -> "تفخيم أو ترقيق"
+            "ghunna" -> "غُنّة"
+            "qalqalah" -> "قلقلة"
+            else -> "ملاحظة في التلاوة"
+        }
+    }
 }
 
 enum class TasmeeWordStatus {
     HIDDEN,
     CURRENT,
+    SUSPECTED,
     MATCHED,
     MISTAKE,
     REVEALED_BY_HINT
@@ -33,6 +115,7 @@ data class TasmeeWord(
     val surahId: Int,
     val surahName: String,
     val ayahNumber: Int,
+    val wordNumberInAyah: Int = 1, // 1-based to match Tilawa ref-v6-45 WordRef(surah, ayah, word)
     val page: Int,
     val displayText: String,
     val normalizedText: String,
@@ -41,14 +124,29 @@ data class TasmeeWord(
 )
 
 data class TasmeeMistakeInfo(
+    val id: String = "",
     val wordIndex: Int,
     val surahId: Int,
     val surahName: String,
     val ayahNumber: Int,
+    val wordNumberInAyah: Int = 1,
     val page: Int,
+    val errorType: TasmeeErrorType = TasmeeErrorType.WRONG_WORD,
+    val errorDetailAr: String = "استبدال كلمة بأخرى",
     val expectedWord: String,
     val heardWord: String,
-    val mutashabihatCount: Int
+    val confidence: Float = 1f,
+    val mutashabihatCount: Int = 0
+)
+
+data class TasmeePronunciationHint(
+    val id: String,
+    val surahId: Int,
+    val ayahNumber: Int,
+    val wordNumberInAyah: Int,
+    val wordDisplayText: String,
+    val detailAr: String,
+    val confidence: Float
 )
 
 data class MutashabihatRef(
@@ -78,17 +176,93 @@ data class AutoDetectMatch(
     val confidence: Float
 )
 
+data class TilawaAssetSpec(
+    val key: String,
+    val nameAr: String,
+    val fileName: String,
+    val expectedBytes: Long
+) {
+    val sizeMbFormatted: String
+        get() = String.format(java.util.Locale.US, "%.1f", expectedBytes / (1024.0 * 1024.0))
+}
+
+val TILAWA_V6_LITE_ASSETS: List<TilawaAssetSpec> = listOf(
+    TilawaAssetSpec(
+        key = "model",
+        nameAr = "النموذج الصوتي المتدفق (tilawa-v6-lite-int8)",
+        fileName = "model.onnx",
+        expectedBytes = 25_730_001L
+    ),
+    TilawaAssetSpec(
+        key = "verifier",
+        nameAr = "مدقّق الأخطاء المحلي (tilawa-v6-verifier-int8)",
+        fileName = "verifier.onnx",
+        expectedBytes = 13_692_713L
+    ),
+    TilawaAssetSpec(
+        key = "reference",
+        nameAr = "مرجع رواية حفص (ref-v6-45)",
+        fileName = "ref-v6-45.json",
+        expectedBytes = 2_274_422L
+    )
+)
+
+val TILAWA_V6_LITE_TOTAL_BYTES: Long = TILAWA_V6_LITE_ASSETS.sumOf { it.expectedBytes }
+val TILAWA_V6_LITE_TOTAL_MB_TEXT: String =
+    String.format(java.util.Locale.US, "%.1f", TILAWA_V6_LITE_TOTAL_BYTES / (1024.0 * 1024.0))
+
+sealed class TilawaInitState {
+    data class NotLoaded(
+        val isCachedOnDevice: Boolean,
+        val cachedBytes: Long
+    ) : TilawaInitState()
+
+    data class Loading(
+        val stageAr: String,
+        val fileKey: String = "",
+        val loadedBytes: Long = 0L,
+        val totalBytes: Long = TILAWA_V6_LITE_TOTAL_BYTES,
+        val progress: Float = 0f
+    ) : TilawaInitState()
+
+    data class Ready(
+        val modelId: String,
+        val modelVersion: String,
+        val referenceVersion: String,
+        val backend: String,
+        val cachedBytes: Long,
+        val supportedErrorClasses: List<String>
+    ) : TilawaInitState()
+
+    data class Failed(
+        val messageAr: String,
+        val isLikelyOffline: Boolean
+    ) : TilawaInitState()
+}
+
+enum class TrackingStatus {
+    IDLE,
+    INITIALIZING_ENGINE,
+    LISTENING_ACQUIRING,
+    TRACKING_LOCKED,
+    AMBIGUOUS,
+    VERIFYING_SUSPECTED,
+    PAUSED_ON_MISTAKE,
+    LOST,
+    COMPLETED
+}
+
 data class TasmeeListeningStatus(
     val isListening: Boolean = false,
-    val isProcessingChunk: Boolean = false,
+    val isProcessingAudio: Boolean = false,
+    val trackingStatus: TrackingStatus = TrackingStatus.IDLE,
     val audioLevel: Float = 0f,
     val isSpeechDetected: Boolean = false,
     val isMicSignalFlat: Boolean = false,
     val recordingElapsedSec: Int = 0,
-    val activeProviderLabel: String = "",
-    val lastTranscript: String = "",
-    val errorMessage: String? = null,
-    val isMissingApiKey: Boolean = false
+    val lastHeardNote: String = "",
+    val statusNoteAr: String = "",
+    val errorMessage: String? = null
 )
 
 enum class TasmeeStep {
@@ -98,8 +272,9 @@ enum class TasmeeStep {
 
 data class TasmeeSessionState(
     val step: TasmeeStep = TasmeeStep.SETUP,
-    val mode: TasmeeMode = TasmeeMode.AUTO_BLANK,
-    val engineMode: TasmeeEngineMode = TasmeeEngineMode.ONLINE_WHISPER,
+    val mode: TasmeeMode = TasmeeMode.RANGE,
+    val sensitivity: TasmeeSensitivity = TasmeeSensitivity.BALANCED,
+    val enableTajweedHints: Boolean = false,
     val selectedSurahId: Int = 1,
     val selectedFromAyah: Int = 1,
     val selectedToAyah: Int = 7,
@@ -110,62 +285,15 @@ data class TasmeeSessionState(
     val activeJuz: Int? = null,
     val activeHizbQuarter: Int? = null,
     val showBasmalahBeforeFirstAyah: Boolean = false,
-    val isAutoDetecting: Boolean = false,
     val words: List<TasmeeWord> = emptyList(),
     val currentWordIndex: Int = 0,
     val mistake: TasmeeMistakeInfo? = null,
+    val mistakeHistory: List<TasmeeMistakeInfo> = emptyList(),
+    val latestPronunciationHint: TasmeePronunciationHint? = null,
     val isPausedOnMistake: Boolean = false,
     val isSessionCompleted: Boolean = false,
     val totalMistakes: Int = 0,
     val totalMatchedWords: Int = 0,
     val listening: TasmeeListeningStatus = TasmeeListeningStatus(),
     val activeMutashabihat: List<MutashabihatEntry> = emptyList()
-)
-
-data class WhisperOfflineModelInfo(
-    val id: String,
-    val nameAr: String,
-    val descriptionAr: String,
-    val fileName: String,
-    val downloadUrl: String,
-    val expectedSizeBytes: Long,
-    val quantizationLabel: String
-) {
-    val sizeMbFormatted: String
-        get() = String.format(java.util.Locale.US, "%.1f", expectedSizeBytes / (1024.0 * 1024.0))
-}
-
-sealed class WhisperModelDownloadStatus {
-    data object NotDownloaded : WhisperModelDownloadStatus()
-    data class Downloading(
-        val downloadedBytes: Long,
-        val totalBytes: Long,
-        val progress: Float
-    ) : WhisperModelDownloadStatus()
-    data class Downloaded(
-        val filePath: String,
-        val sizeBytes: Long
-    ) : WhisperModelDownloadStatus()
-    data class Failed(val messageAr: String) : WhisperModelDownloadStatus()
-}
-
-val AVAILABLE_WHISPER_OFFLINE_MODELS: List<WhisperOfflineModelInfo> = listOf(
-    WhisperOfflineModelInfo(
-        id = "tarteel_base_quran_q5_0",
-        nameAr = "Whisper Base للقرآن (مضغوط Q5_0)",
-        descriptionAr = "نموذج Tarteel المدرَّب على التلاوة القرآنية — الأخف حجماً والأسرع تنزيلاً",
-        fileName = "ggml-tarteel-base-quran-q5_0.bin",
-        downloadUrl = "https://huggingface.co/SalaheldinNounou/whisper-base-ar-quran-ggml/resolve/main/ggml-tarteel-base-quran-q5_0.bin",
-        expectedSizeBytes = 55_295_433L,
-        quantizationLabel = "Q5_0"
-    ),
-    WhisperOfflineModelInfo(
-        id = "tarteel_base_quran_q5_1",
-        nameAr = "Whisper Base للقرآن (دقة أعلى Q5_1)",
-        descriptionAr = "نسخة Tarteel عالية الدقة للتلاوة القرآنية مع موازنة ممتازة بين الحجم والجودة",
-        fileName = "ggml-base-quran-q5_1.bin",
-        downloadUrl = "https://huggingface.co/bilelmoussaoui/whisper-base-quran-ggml/resolve/main/ggml-base-quran-q5_1.bin",
-        expectedSizeBytes = 59_707_625L,
-        quantizationLabel = "Q5_1"
-    )
 )

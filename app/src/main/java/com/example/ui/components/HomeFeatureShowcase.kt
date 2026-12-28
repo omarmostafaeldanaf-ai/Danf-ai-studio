@@ -118,13 +118,13 @@ fun HomeFeatureShowcaseSection(
             }
         }
 
-        // 0. Smart Quran Recitation (Tasmee with Whisper) Showcase Card
+        // 0. Smart Quran Recitation (Tasmee with Tilawa v6) Showcase Card
         HomeEditorialFeatureCard(
             imageResId = R.drawable.img_home_banner_forest,
             imageContentDescription = "التسميع القرآني الذكي",
-            badgeText = "Whisper • تلقائي ومحدد",
+            badgeText = "Tilawa v6 • بدون إنترنت",
             title = "التسميع القرآني الذكي",
-            subtitle = "افتح صفحة مصحف بيضاء وتعرّف تلقائي على السورة والآية مع المتشابهات وتنبيه الأخطاء",
+            subtitle = "تتبع فوري كلمةً بكلمة بدون إنترنت أو مفاتيح API مع كشف أخطاء الحفظ والمتشابهات",
             actionText = "ابدأ التسميع",
             icon = Icons.Default.Mic,
             accentColor = tasmeeAccent,

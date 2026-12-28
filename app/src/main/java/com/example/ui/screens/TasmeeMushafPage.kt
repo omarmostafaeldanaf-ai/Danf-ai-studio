@@ -36,12 +36,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -82,6 +87,13 @@ private sealed interface TasmeeLineSlot {
         override val isVisible: Boolean = true
     ) : TasmeeLineSlot
 
+    data class ActiveCursorWord(
+        override val qcfWord: QcfWord,
+        override val mappedWord: TasmeeWord,
+        val isSuspected: Boolean,
+        override val isVisible: Boolean = false
+    ) : TasmeeLineSlot
+
     data class HiddenWord(
         override val qcfWord: QcfWord,
         override val mappedWord: TasmeeWord? = null,
@@ -96,12 +108,15 @@ private sealed interface TasmeeLineSlot {
 }
 
 /**
- * Authentic King Fahd Complex Madinah Mushaf blank recitation page for Tasmee.
- * - When per-page QCF v2 font data is available (Page 1 bundled offline; Pages 2..604 cached by
- *   MushafPageCacheManager), renders every word and verse-end rosette in its exact 15-line
- *   Madinah Mushaf calligraphy and spatial position — zero weird brackets!
- * - When a page font is not cached yet, falls back gracefully to UthmanicHafsFontFamily with
- *   clean circular Arabic-digit ayah medallions (never raw \uFD3F...\uFD3E brackets).
+ * Authentic King Fahd Complex Madinah Mushaf recitation page for Tasmee3.
+ * - Distinct real-time states:
+ *   - HIDDEN: blank (memorization mode)
+ *   - CURRENT: subtle primary underline cursor at exact word position (without spoiling the word)
+ *   - SUSPECTED: amber verification underline while Tilawa's local verifier checks audio evidence
+ *   - MATCHED: crisp full-ink Arabic glyph revealed immediately upon acoustic match
+ *   - REVEALED_BY_HINT: gold-tinted glyph
+ *   - MISTAKE: error red highlight + border, clickable for Mutashabihat
+ * - Auto-scrolls smoothly to keep the active or mistake word visible on longer passages.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -123,6 +138,9 @@ internal fun TasmeeMushafPageBody(
     val pageNumber = state.detectedPage
     val isSpecialCenteredPage = pageNumber == 1 || pageNumber == 2
 
+    val scrollState = rememberScrollState()
+    val lineOffsetsPx = remember(pageNumber) { mutableStateMapOf<Int, Int>() }
+
     val wordsByAyah = remember(state.words) {
         state.words.groupBy { it.surahId to it.ayahNumber }
     }
@@ -134,6 +152,21 @@ internal fun TasmeeMushafPageBody(
         }
     }
 
+    val activeWord = state.mistake?.let { state.words.getOrNull(it.wordIndex) }
+        ?: state.words.getOrNull(state.currentWordIndex.coerceAtMost((state.words.size - 1).coerceAtLeast(0)))
+
+    // Auto-scroll to keep the active/mistake line visible during long passages
+    LaunchedEffect(activeWord?.globalWordIndex, qcfPageData?.pageNumber) {
+        val targetWord = activeWord ?: return@LaunchedEffect
+        val qcf = qcfPageData ?: return@LaunchedEffect
+        val lineNum = qcf.lines.entries.firstOrNull { (_, words) ->
+            words.any { it.surahId == targetWord.surahId && it.ayahNumber == targetWord.ayahNumber }
+        }?.key ?: return@LaunchedEffect
+        val targetY = lineOffsetsPx[lineNum] ?: return@LaunchedEffect
+        val desired = (targetY - 180).coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(desired)
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -141,7 +174,7 @@ internal fun TasmeeMushafPageBody(
     ) {
         val isLandscape = maxWidth > maxHeight
         val minPageHeight = (maxHeight - 8.dp).coerceAtLeast(300.dp)
-        val horizontalPad = if (isLandscape) 12.dp else 12.dp
+        val horizontalPad = 12.dp
         val density = LocalDensity.current
         val availableLineWidthPx = with(density) {
             (maxWidth - horizontalPad * 2).toPx().coerceAtLeast(100f)
@@ -151,7 +184,7 @@ internal fun TasmeeMushafPageBody(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
         ) {
             Column(
                 modifier = Modifier
@@ -210,7 +243,6 @@ internal fun TasmeeMushafPageBody(
                     val activeQcfTypeface = qcfPageData?.androidTypeface
 
                     if (hasMetadata && qcfPageData != null && activeQcfFont != null && pageNumber != null) {
-                        // === AUTHENTIC KING FAHD COMPLEX MADINAH MUSHAF (QCF v2) ===
                         val maxLine = if (isSpecialCenteredPage) 8 else 15
                         val headersByLine = remember(qcfPageData) {
                             qcfPageData.surahHeaders.groupBy { it.headerLine }
@@ -219,7 +251,6 @@ internal fun TasmeeMushafPageBody(
                             qcfPageData.surahHeaders.mapNotNull { it.basmalahLine }.toSet()
                         }
 
-                        // Pre-map every QCF word on the page onto its TasmeeWord slot
                         val lineSlots = remember(qcfPageData, wordsByAyah, maxLine) {
                             val seenCountByAyah = HashMap<Pair<Int, Int>, Int>()
                             val result = HashMap<Int, List<TasmeeLineSlot>>(maxLine)
@@ -232,7 +263,11 @@ internal fun TasmeeMushafPageBody(
                                     val ayahList = wordsByAyah[key]
                                     if (qw.isVerseEnd) {
                                         val lastWord = ayahList?.lastOrNull()
-                                        val revealed = lastWord != null && lastWord.status != TasmeeWordStatus.HIDDEN && lastWord.status != TasmeeWordStatus.CURRENT
+                                        val revealed = lastWord != null && (
+                                            lastWord.status == TasmeeWordStatus.MATCHED ||
+                                                lastWord.status == TasmeeWordStatus.MISTAKE ||
+                                                lastWord.status == TasmeeWordStatus.REVEALED_BY_HINT
+                                            )
                                         slots.add(
                                             TasmeeLineSlot.VerseEndMarker(
                                                 qcfWord = qw,
@@ -244,15 +279,21 @@ internal fun TasmeeMushafPageBody(
                                         val wIdx = seenCountByAyah[key] ?: 0
                                         seenCountByAyah[key] = wIdx + 1
                                         val mapped = ayahList?.getOrNull(wIdx.coerceAtMost((ayahList.size - 1).coerceAtLeast(0)))
-                                        val isRevealed = mapped != null && (
-                                            mapped.status == TasmeeWordStatus.MATCHED ||
-                                                mapped.status == TasmeeWordStatus.MISTAKE ||
-                                                mapped.status == TasmeeWordStatus.REVEALED_BY_HINT
-                                            )
-                                        if (isRevealed) {
-                                            slots.add(TasmeeLineSlot.RevealedWord(qw, mapped, isVisible = true))
-                                        } else {
-                                            slots.add(TasmeeLineSlot.HiddenWord(qw, mapped, isVisible = false))
+                                        when (mapped?.status) {
+                                            TasmeeWordStatus.MATCHED,
+                                            TasmeeWordStatus.MISTAKE,
+                                            TasmeeWordStatus.REVEALED_BY_HINT -> {
+                                                slots.add(TasmeeLineSlot.RevealedWord(qw, mapped, isVisible = true))
+                                            }
+                                            TasmeeWordStatus.CURRENT -> {
+                                                slots.add(TasmeeLineSlot.ActiveCursorWord(qw, mapped, isSuspected = false))
+                                            }
+                                            TasmeeWordStatus.SUSPECTED -> {
+                                                slots.add(TasmeeLineSlot.ActiveCursorWord(qw, mapped, isSuspected = true))
+                                            }
+                                            else -> {
+                                                slots.add(TasmeeLineSlot.HiddenWord(qw, mapped, isVisible = false))
+                                            }
                                         }
                                     }
                                 }
@@ -324,7 +365,6 @@ internal fun TasmeeMushafPageBody(
                             )
                         }
 
-                        // Render the exact 15 (or 8 for pages 1 & 2) Madinah Mushaf lines with revealed words
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -364,6 +404,9 @@ internal fun TasmeeMushafPageBody(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
+                                                        .onGloballyPositioned { coords ->
+                                                            lineOffsetsPx[lineNum] = coords.positionInParent().y.toInt()
+                                                        }
                                                         .testTag("tasmee_qcf_line_$lineNum"),
                                                     horizontalArrangement = if (useCentered) {
                                                         Arrangement.spacedBy(
@@ -397,7 +440,6 @@ internal fun TasmeeMushafPageBody(
                                 }
                             }
 
-                            // Subtle centered overlay prompt while page is still blank
                             if (!hasAnyRevealedWord) {
                                 TasmeeBlankHintCard(
                                     state = state,
@@ -408,7 +450,7 @@ internal fun TasmeeMushafPageBody(
                             }
                         }
                     } else {
-                        // === FALLBACK (AUTO_BLANK before detection OR uncached page font) ===
+                        // Fallback when page font isn't cached yet or AUTO_BLANK before lock
                         AnimatedVisibility(visible = hasMetadata, enter = fadeIn()) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
@@ -465,7 +507,9 @@ internal fun TasmeeMushafPageBody(
                                 state.words.filter {
                                     it.status == TasmeeWordStatus.MATCHED ||
                                         it.status == TasmeeWordStatus.MISTAKE ||
-                                        it.status == TasmeeWordStatus.REVEALED_BY_HINT
+                                        it.status == TasmeeWordStatus.REVEALED_BY_HINT ||
+                                        it.status == TasmeeWordStatus.SUSPECTED ||
+                                        it.status == TasmeeWordStatus.CURRENT
                                 }
                             }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -482,7 +526,11 @@ internal fun TasmeeMushafPageBody(
                                             word = word,
                                             onMistakeTap = onMistakeTap
                                         )
-                                        if (word.isLastWordOfAyah) {
+                                        if (word.isLastWordOfAyah &&
+                                            (word.status == TasmeeWordStatus.MATCHED ||
+                                                word.status == TasmeeWordStatus.REVEALED_BY_HINT ||
+                                                word.status == TasmeeWordStatus.MISTAKE)
+                                        ) {
                                             TasmeeCleanAyahMedallion(
                                                 ayahNumber = word.ayahNumber,
                                                 borderColor = extendedColors.goldAccent,
@@ -497,7 +545,7 @@ internal fun TasmeeMushafPageBody(
                     }
                 }
 
-                // Bottom authentic Mushaf footer (Hizb/Rub on right, ornate WahyPageNumberOrnament on left)
+                // Bottom authentic Mushaf footer
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -551,6 +599,7 @@ private fun TasmeeQcfWordSlotView(
     val isMistake = slot is TasmeeLineSlot.RevealedWord && mapped?.status == TasmeeWordStatus.MISTAKE
     val isHint = slot is TasmeeLineSlot.RevealedWord && mapped?.status == TasmeeWordStatus.REVEALED_BY_HINT
     val isVerseEnd = slot is TasmeeLineSlot.VerseEndMarker
+    val isActiveCursor = slot is TasmeeLineSlot.ActiveCursorWord
 
     val tintColor = when {
         isMistake -> MaterialTheme.colorScheme.error
@@ -574,26 +623,39 @@ private fun TasmeeQcfWordSlotView(
         else -> Modifier
     }
 
-    val visibilityModifier = if (slot.isVisible) Modifier else Modifier.alpha(0f)
+    Box(modifier = containerModifier, contentAlignment = Alignment.BottomCenter) {
+        Box(modifier = if (slot.isVisible) Modifier else Modifier.alpha(0f)) {
+            if (qcfTypeface != null) {
+                SoftwareQcfGlyphImage(
+                    pageNumber = pageNumber,
+                    typeface = qcfTypeface,
+                    text = slot.qcfWord.codeV2,
+                    fontSizeSp = fontSizeSp,
+                    color = tintColor,
+                    fontWeight = fontWeight
+                )
+            } else {
+                Text(
+                    text = slot.qcfWord.codeV2,
+                    fontFamily = qcfFont,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp * 1.58f).sp,
+                    fontWeight = fontWeight.composeWeight,
+                    color = tintColor
+                )
+            }
+        }
 
-    Box(modifier = containerModifier.then(visibilityModifier)) {
-        if (qcfTypeface != null) {
-            SoftwareQcfGlyphImage(
-                pageNumber = pageNumber,
-                typeface = qcfTypeface,
-                text = slot.qcfWord.codeV2,
-                fontSizeSp = fontSizeSp,
-                color = tintColor,
-                fontWeight = fontWeight
-            )
-        } else {
-            Text(
-                text = slot.qcfWord.codeV2,
-                fontFamily = qcfFont,
-                fontSize = fontSizeSp.sp,
-                lineHeight = (fontSizeSp * 1.58f).sp,
-                fontWeight = fontWeight.composeWeight,
-                color = tintColor
+        // Subtle live tracking cursor / verification indicator WITHOUT spoiling hidden words!
+        if (isActiveCursor) {
+            val cursorColor = if (slot.isSuspected) goldAccent else primaryColor.copy(alpha = 0.65f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (slot.isSuspected) 3.5.dp else 2.5.dp)
+                    .clip(CircleShape)
+                    .background(cursorColor)
+                    .testTag(if (slot.isSuspected) "tasmee_suspected_cursor" else "tasmee_current_cursor")
             )
         }
     }
@@ -630,6 +692,28 @@ private fun TasmeeFallbackWord(
                 )
             }
         }
+        TasmeeWordStatus.CURRENT,
+        TasmeeWordStatus.SUSPECTED -> {
+            val color = if (word.status == TasmeeWordStatus.SUSPECTED) {
+                extendedColors.goldAccent
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            }
+            Box(
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(34.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (word.status == TasmeeWordStatus.SUSPECTED) 4.dp else 2.5.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                )
+            }
+        }
         TasmeeWordStatus.MISTAKE -> {
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -656,10 +740,6 @@ private fun TasmeeFallbackWord(
     }
 }
 
-/**
- * Clean circular Arabic-digit medallion for ayah endings used ONLY in non-QCF fallback mode.
- * Replaces raw \uFD3F...\uFD3E glyphs which render as awkward brackets in uthmanic_hafs.ttf.
- */
 @Composable
 internal fun TasmeeCleanAyahMedallion(
     ayahNumber: Int,
@@ -708,37 +788,17 @@ private fun TasmeeBlankHintCard(
             )
         }
         Text(
-            text = when {
-                state.listening.isProcessingChunk ->
-                    "جارٍ تحليل الصوت والتعرف على الآية..."
-                state.listening.isListening && state.mode == TasmeeMode.AUTO_BLANK ->
-                    "ابدأ التلاوة وسأتعرف على السورة والآية تلقائياً..."
-                state.listening.isListening ->
-                    "جارٍ الاستماع... ابدأ القراءة"
-                state.mode == TasmeeMode.AUTO_BLANK ->
+            text = state.listening.statusNoteAr.ifBlank {
+                if (state.mode == TasmeeMode.AUTO_BLANK) {
                     "صفحة مصحف فارغة — اضغط الميكروفون وابدأ من أي موضع"
-                else ->
+                } else {
                     "صفحة جاهزة للتسميع — اضغط الميكروفون وابدأ القراءة"
+                }
             },
             fontFamily = AmiriFontFamily,
             fontSize = 16.sp,
-            color = textColor.copy(alpha = 0.48f),
+            color = textColor.copy(alpha = 0.52f),
             textAlign = TextAlign.Center
         )
-        if (state.listening.lastTranscript.isNotBlank() && state.words.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = frameColor.copy(alpha = 0.1f),
-                modifier = Modifier.padding(top = 6.dp)
-            ) {
-                Text(
-                    text = "سمعت: «${state.listening.lastTranscript}» — اقرأ جملة أطول من الآية لتحديد الموضع.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = textColor.copy(alpha = 0.72f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
     }
 }

@@ -2,8 +2,9 @@ package com.example
 
 import com.example.data.model.Ayah
 import com.example.data.model.normalizeArabicForSearch
-import com.example.tasmee.AVAILABLE_WHISPER_OFFLINE_MODELS
 import com.example.tasmee.MutashabihatCatalog
+import com.example.tasmee.TILAWA_V6_LITE_ASSETS
+import com.example.tasmee.TILAWA_V6_LITE_TOTAL_BYTES
 import com.example.tasmee.TasmeeAudioRecorder
 import com.example.tasmee.TasmeeEngine
 import com.example.tasmee.TasmeeWordStatus
@@ -117,10 +118,40 @@ class TasmeeEngineTest {
     }
 
     @Test
-    fun offlineModels_exposeVerifiedSizesInMb() {
-        assertTrue(AVAILABLE_WHISPER_OFFLINE_MODELS.isNotEmpty())
-        assertTrue(AVAILABLE_WHISPER_OFFLINE_MODELS.all { it.expectedSizeBytes > 50_000_000L })
-        assertTrue(AVAILABLE_WHISPER_OFFLINE_MODELS.all { it.downloadUrl.startsWith("https://huggingface.co/") })
+    fun tilawaLiteAssets_sumToVerifiedBundleSize() {
+        assertEquals(3, TILAWA_V6_LITE_ASSETS.size)
+        assertEquals(41_697_136L, TILAWA_V6_LITE_TOTAL_BYTES)
+        assertEquals(TILAWA_V6_LITE_TOTAL_BYTES, TILAWA_V6_LITE_ASSETS.sumOf { it.expectedBytes })
+    }
+
+    @Test
+    fun tokenizeAyahs_assignsOneBasedWordNumberInAyah() {
+        val fatiha = sampleAyahs.filter { it.surahId == 1 && it.numberInSurah == 1 }
+        val words = TasmeeEngine.tokenizeAyahs(fatiha)
+        assertEquals(4, words.size)
+        assertEquals(listOf(1, 2, 3, 4), words.map { it.wordNumberInAyah })
+        assertTrue(words.last().isLastWordOfAyah)
+    }
+
+    @Test
+    fun pcm16LeToFloatArray_normalizesLittleEndianSamplesIntoUnitRange() {
+        // 0, +16384 (~+0.5f), -32768 (-1.0f), +32767 (~+0.99997f)
+        val pcm = byteArrayOf(
+            0x00, 0x00,
+            0x00, 0x40,
+            0x00, 0x80.toByte(),
+            0xFF.toByte(), 0x7F
+        )
+        val floats = TasmeeAudioRecorder.pcm16LeToFloatArray(pcm)
+        assertEquals(4, floats.size)
+        assertEquals(0f, floats[0], 1e-5f)
+        assertEquals(0.5f, floats[1], 1e-4f)
+        assertEquals(-1.0f, floats[2], 1e-5f)
+        assertTrue(floats[3] in 0.999f..1.0f)
+        // Odd byte length truncates safely to full samples
+        val odd = TasmeeAudioRecorder.pcm16LeToFloatArray(byteArrayOf(0x00, 0x40, 0x7F))
+        assertEquals(1, odd.size)
+        assertEquals(0.5f, odd[0], 1e-4f)
     }
 
     @Test
@@ -162,7 +193,7 @@ class TasmeeEngineTest {
     }
 
     @Test
-    fun processTranscriptChunk_skipsMultiWordOverlapFromWhisperChunks() {
+    fun processTranscriptChunk_skipsMultiWordOverlapFromChunks() {
         val fatiha2 = listOf(ayah(1, "سُورَةُ ٱلْفَاتِحَةِ", 2, "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ", 1))
         val words = TasmeeEngine.tokenizeAyahs(fatiha2)
 

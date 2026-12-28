@@ -31,8 +31,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -42,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -70,13 +74,14 @@ import com.example.data.local.MushafPageCacheManager
 import com.example.data.local.QcfMushafPageData
 import com.example.data.model.QuranFontWeight
 import com.example.data.model.toArabicDigits
-import com.example.tasmee.AVAILABLE_WHISPER_OFFLINE_MODELS
-import com.example.tasmee.TasmeeEngineMode
 import com.example.tasmee.TasmeeMode
 import com.example.tasmee.TasmeeStep
 import com.example.tasmee.TasmeeViewModel
-import com.example.tasmee.WhisperModelDownloadStatus
+import com.example.tasmee.TilawaInitState
+import com.example.tasmee.TrackingStatus
 import com.example.ui.theme.LocalAlDanafColors
+import com.example.ui.theme.UthmanicHafsFontFamily
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,13 +96,13 @@ fun TasmeeScreen(
     val extendedColors = LocalAlDanafColors.current
     val state by tasmeeViewModel.state.collectAsStateWithLifecycle()
     val surahs by tasmeeViewModel.surahs.collectAsStateWithLifecycle()
-    val modelStatuses by tasmeeViewModel.whisperModelStatuses.collectAsStateWithLifecycle()
+    val initState by tasmeeViewModel.tilawaInitState.collectAsStateWithLifecycle()
 
-    var showOfflineModelsSheet by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
+    var showSummarySheet by remember { mutableStateOf(false) }
     var showSurahPicker by remember { mutableStateOf(false) }
     var permissionDeniedBanner by remember { mutableStateOf(false) }
 
-    // Load exact King Fahd Complex Madinah Mushaf QCF v2 font/layout for the active Tasmee page
     var activeQcfPageData by remember { mutableStateOf<QcfMushafPageData?>(null) }
     val basmalahQcfFont = remember(mushafCacheManager) { mushafCacheManager.getBasmalahQcfFont() }
     val basmalahQcfTypeface = remember(mushafCacheManager) { mushafCacheManager.getBasmalahQcfTypeface() }
@@ -106,23 +111,13 @@ fun TasmeeScreen(
     LaunchedEffect(targetPage, mushafCacheManager) {
         if (targetPage != null) {
             val cached = mushafCacheManager.getCachedPage(targetPage)
-            if (cached != null) {
-                activeQcfPageData = cached
-            } else {
-                activeQcfPageData = mushafCacheManager.getOrLoadPage(targetPage)
-            }
+            activeQcfPageData = cached ?: mushafCacheManager.getOrLoadPage(targetPage)
             mushafCacheManager.prefetchAround(targetPage)
         } else {
             activeQcfPageData = null
         }
     }
 
-    val anyModelDownloaded = remember(modelStatuses) {
-        modelStatuses.values.any { it is WhisperModelDownloadStatus.Downloaded }
-    }
-    val smallestModelSizeMb = remember {
-        AVAILABLE_WHISPER_OFFLINE_MODELS.minByOrNull { it.expectedSizeBytes }?.sizeMbFormatted ?: "55.3"
-    }
     val selectedSurah = remember(surahs, state.selectedSurahId) {
         surahs.firstOrNull { it.id == state.selectedSurahId }
     }
@@ -144,7 +139,7 @@ fun TasmeeScreen(
 
     val triggerMicAction: () -> Unit = {
         if (state.listening.isListening) {
-            tasmeeViewModel.stopListening(flushPendingAudio = true)
+            tasmeeViewModel.stopListening()
         } else {
             val hasMic = ContextCompat.checkSelfPermission(
                 context,
@@ -163,32 +158,31 @@ fun TasmeeScreen(
         if (state.step == TasmeeStep.RECITING) {
             tasmeeViewModel.backToSetup()
         } else {
-            tasmeeViewModel.stopListening(flushPendingAudio = false)
+            tasmeeViewModel.stopListening()
             onBack()
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose { tasmeeViewModel.stopListening(flushPendingAudio = false) }
+        onDispose { tasmeeViewModel.stopListening() }
     }
 
     if (state.step == TasmeeStep.SETUP) {
         TasmeeSetupContent(
             state = state,
+            initState = initState,
             selectedSurah = selectedSurah,
             maxAyahInSurah = maxAyahInSurah,
-            anyModelDownloaded = anyModelDownloaded,
-            smallestModelSizeMb = smallestModelSizeMb,
-            hasOnlineApiKey = tasmeeViewModel.hasOnlineApiKey(),
-            onlineProviderLabel = tasmeeViewModel.onlineProviderLabel(),
             onSelectMode = { tasmeeViewModel.setMode(it) },
-            onSelectEngine = { tasmeeViewModel.setEngineMode(it) },
+            onSelectSensitivity = { tasmeeViewModel.setSensitivity(it) },
+            onToggleTajweedHints = { tasmeeViewModel.setEnableTajweedHints(it) },
             onOpenSurahPicker = { showSurahPicker = true },
             onRangeChange = { from, to -> tasmeeViewModel.selectRange(state.selectedSurahId, from, to) },
-            onOpenOfflineModels = { showOfflineModelsSheet = true },
+            onOpenModelInfo = { showModelSheet = true },
+            onPrepareEngine = { tasmeeViewModel.prepareEngine() },
             onStartReciting = { tasmeeViewModel.beginRecitationSession() },
             onBack = {
-                tasmeeViewModel.stopListening(flushPendingAudio = false)
+                tasmeeViewModel.stopListening()
                 onBack()
             }
         )
@@ -203,7 +197,7 @@ fun TasmeeScreen(
                 .statusBarsPadding()
                 .testTag("tasmee_mushaf_screen")
         ) {
-            // Minimal Mushaf-mode translucent top bar
+            // Minimal Mushaf-mode top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -230,7 +224,7 @@ fun TasmeeScreen(
                             text = buildString {
                                 append(if (state.mode == TasmeeMode.RANGE) "محدد" else "تلقائي")
                                 append(" • ")
-                                append(if (state.engineMode == TasmeeEngineMode.ONLINE_WHISPER) "أونلاين" else "أوفلاين")
+                                append("Tilawa v6 أوفلاين")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -247,8 +241,20 @@ fun TasmeeScreen(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = textColor.copy(alpha = 0.72f),
-                            modifier = Modifier.padding(end = 4.dp)
+                            modifier = Modifier.padding(end = 2.dp)
                         )
+                    }
+                    if (state.words.isNotEmpty() && !state.isSessionCompleted) {
+                        IconButton(
+                            onClick = { tasmeeViewModel.finishSessionManually() },
+                            modifier = Modifier.testTag("tasmee_finish_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DoneAll,
+                                contentDescription = "إنهاء وعرض الملخص",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                     IconButton(
                         onClick = { tasmeeViewModel.resetSession() },
@@ -263,13 +269,42 @@ fun TasmeeScreen(
                 }
             }
 
-            // Concise inline alert strips for mic denial / missing key / flat signal / errors
+            // Inline status strips (download progress, mic permission, flat signal, errors, optional Tajweed hint)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (initState is TilawaInitState.Loading) {
+                    val loading = initState as TilawaInitState.Loading
+                    val dlMb = String.format(Locale.US, "%.1f", loading.loadedBytes / (1024.0 * 1024.0))
+                    val totalMb = String.format(Locale.US, "%.1f", loading.totalBytes / (1024.0 * 1024.0))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${loading.stageAr} ($dlMb / $totalMb م.ب)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            LinearProgressIndicator(
+                                progress = { loading.progress.coerceIn(0.02f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
                 if (permissionDeniedBanner) {
                     CompactStatusStrip(
                         text = "اسمح بإذن الميكروفون لبدء التسميع الصوتي.",
@@ -277,22 +312,24 @@ fun TasmeeScreen(
                         onDismiss = { permissionDeniedBanner = false }
                     )
                 }
-                if (state.listening.isMissingApiKey && state.engineMode == TasmeeEngineMode.ONLINE_WHISPER) {
+                if (state.listening.isMicSignalFlat) {
                     CompactStatusStrip(
-                        text = "أضف مفتاح WHISPER_API_KEY في لوحة الأسرار (Secrets) في AI Studio لتفعيل Whisper أونلاين.",
+                        text = "الميكروفون مفتوح لكن الإشارة صامتة. تأكد من صلاحية المايك أو عدم كتمه في الجهاز.",
                         isError = false,
                         onDismiss = null
                     )
                 }
-                if (state.listening.isMicSignalFlat) {
+                val tajweedHint = state.latestPronunciationHint
+                if (tajweedHint != null && !state.isPausedOnMistake) {
                     CompactStatusStrip(
-                        text = "الميكروفون مفتوح لكن لا يصل صوت (الإشارة صامتة). تأكد من صلاحية المايك أو عدم كتمه في الجهاز/المحاكي.",
+                        text = "ملاحظة تجويد في «${tajweedHint.wordDisplayText}»: ${tajweedHint.detailAr}",
                         isError = false,
-                        onDismiss = null
+                        icon = Icons.Default.RecordVoiceOver,
+                        onDismiss = { tasmeeViewModel.dismissPronunciationHint() }
                     )
                 }
                 val errMsg = state.listening.errorMessage
-                if (!errMsg.isNullOrBlank() && !state.listening.isMissingApiKey) {
+                if (!errMsg.isNullOrBlank()) {
                     CompactStatusStrip(
                         text = errMsg,
                         isError = true,
@@ -301,7 +338,7 @@ fun TasmeeScreen(
                 }
             }
 
-            // Authentic King Fahd Complex Madinah Mushaf page body (exact 15 lines + native verse rosettes)
+            // Authentic King Fahd Complex Madinah Mushaf page body
             TasmeeMushafPageBody(
                 state = state,
                 qcfPageData = activeQcfPageData?.takeIf { it.pageNumber == targetPage },
@@ -313,13 +350,13 @@ fun TasmeeScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            // Mistake pause action card (only when stopped on a mistake)
+            // Immediate Mistake Freeze & Alert Card
             val activeMistake = state.mistake
             if (state.isPausedOnMistake && activeMistake != null) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("tasmee_mistake_card")
@@ -328,13 +365,60 @@ fun TasmeeScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "${activeMistake.errorType.labelAr} • ${activeMistake.surahName} (${activeMistake.ayahNumber.toArabicDigits()})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            Text(
+                                text = "${(activeMistake.confidence * 100).toInt().toArabicDigits()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "الكلمة المتوقعة:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
+                            )
+                            Text(
+                                text = activeMistake.expectedWord,
+                                fontFamily = UthmanicHafsFontFamily,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
                         Text(
-                            text = "خطأ في ${activeMistake.surahName} • آية ${activeMistake.ayahNumber.toArabicDigits()} (سمعت: «${activeMistake.heardWord}»)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            maxLines = 2
+                            text = "${activeMistake.errorDetailAr} — ${activeMistake.heardWord}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
                         )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -353,7 +437,7 @@ fun TasmeeScreen(
                                     contentColor = MaterialTheme.colorScheme.onError
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("tasmee_retry_button")
                             ) {
@@ -373,14 +457,14 @@ fun TasmeeScreen(
                             OutlinedButton(
                                 onClick = { tasmeeViewModel.openMutashabihatForMistake() },
                                 modifier = Modifier
-                                    .weight(1.3f)
+                                    .weight(1.2f)
                                     .heightIn(min = 48.dp)
                                     .testTag("tasmee_open_mutashabihat_button")
                             ) {
                                 Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    if (activeMistake.mutashabihatCount >= 2) "المتشابهات (${activeMistake.mutashabihatCount.toArabicDigits()})" else "المتشابهات",
+                                    if (activeMistake.mutashabihatCount >= 2) "متشابهات (${activeMistake.mutashabihatCount.toArabicDigits()})" else "متشابهات",
                                     maxLines = 1
                                 )
                             }
@@ -389,7 +473,7 @@ fun TasmeeScreen(
                 }
             }
 
-            // Completion celebration bar
+            // Completion summary bar
             if (state.isSessionCompleted) {
                 val total = (state.totalMatchedWords + state.totalMistakes).coerceAtLeast(1)
                 val accuracy = ((state.totalMatchedWords * 100f) / total).toInt().coerceIn(0, 100)
@@ -400,20 +484,23 @@ fun TasmeeScreen(
                         .testTag("tasmee_completed_card")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("ملخص الجلسة", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "الدقة: ${accuracy.toArabicDigits()}% • أخطاء: ${state.totalMistakes.toArabicDigits()}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showSummarySheet = true },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column {
-                                Text("أتممت التسميع بنجاح!", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("الدقة: ${accuracy.toArabicDigits()}% • أخطاء: ${state.totalMistakes.toArabicDigits()}", style = MaterialTheme.typography.labelSmall)
-                            }
+                            Text("التقرير")
                         }
                         OutlinedButton(
                             onClick = { onOpenQuranPage(state.detectedPage ?: 1) },
@@ -425,7 +512,7 @@ fun TasmeeScreen(
                 }
             }
 
-            // Bottom microphone dock with live waveform + timer
+            // Bottom microphone dock with live tracking status + waveform + timer
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 4.dp,
@@ -444,27 +531,36 @@ fun TasmeeScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val statusText = when {
+                            state.listening.trackingStatus == TrackingStatus.INITIALIZING_ENGINE ->
+                                "جارٍ تجهيز محرك Tilawa v6 محلياً..."
+                            state.listening.isListening -> {
+                                val elapsed = state.listening.recordingElapsedSec
+                                val mins = elapsed / 60
+                                val secs = elapsed % 60
+                                val secsText = if (secs < 10) "٠${secs.toArabicDigits()}" else secs.toArabicDigits()
+                                val timerText = "${mins.toArabicDigits()}:$secsText"
+                                val note = state.listening.statusNoteAr.ifBlank { "يتتبع التلاوة..." }
+                                "$note ($timerText)"
+                            }
+                            state.isPausedOnMistake -> "متوقف عند الخطأ — اضغط إعادة للمتابعة"
+                            state.isSessionCompleted -> "انتهت الجلسة — اضغط إعادة التسميع أو التقرير"
+                            else -> "اضغط الميكروفون وابدأ التلاوة"
+                        }
                         Text(
-                            text = when {
-                                state.listening.isProcessingChunk -> "جارٍ التحليل عبر Whisper..."
-                                state.listening.isListening -> {
-                                    val elapsed = state.listening.recordingElapsedSec
-                                    val mins = elapsed / 60
-                                    val secs = elapsed % 60
-                                    val secsText = if (secs < 10) "٠${secs.toArabicDigits()}" else secs.toArabicDigits()
-                                    val timerText = "${mins.toArabicDigits()}:$secsText"
-                                    if (state.listening.isSpeechDetected) {
-                                        "تم رصد صوت ($timerText) • اضغط إيقاف للإرسال"
-                                    } else {
-                                        "جارٍ الاستماع ($timerText) • تكلم الآن"
-                                    }
-                                }
-                                state.isPausedOnMistake -> "اضغط على الأحمر للمتشابهات"
-                                else -> "اضغط الميكروفون وابدأ القراءة"
-                            },
+                            text = statusText,
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (state.listening.isSpeechDetected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (state.listening.isSpeechDetected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (state.listening.isSpeechDetected || state.listening.trackingStatus == TrackingStatus.VERIFYING_SUSPECTED) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                            color = when (state.listening.trackingStatus) {
+                                TrackingStatus.PAUSED_ON_MISTAKE -> MaterialTheme.colorScheme.error
+                                TrackingStatus.VERIFYING_SUSPECTED -> extendedColors.goldAccent
+                                TrackingStatus.TRACKING_LOCKED -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             maxLines = 2
                         )
                         if (state.listening.isListening) {
@@ -501,7 +597,7 @@ fun TasmeeScreen(
                                 .testTag("tasmee_mic_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (state.listening.isProcessingChunk) {
+                                if (state.listening.isProcessingAudio) {
                                     CircularProgressIndicator(
                                         strokeWidth = 2.5.dp,
                                         color = MaterialTheme.colorScheme.onPrimary,
@@ -535,17 +631,29 @@ fun TasmeeScreen(
         }
     }
 
-    if (showOfflineModelsSheet) {
+    if (showModelSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showOfflineModelsSheet = false },
+            onDismissRequest = { showModelSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            WhisperOfflineModelsSheetContent(
-                statuses = modelStatuses,
-                onDownload = { tasmeeViewModel.downloadOfflineModel(it) },
-                onCancel = { tasmeeViewModel.cancelOfflineModelDownload(it) },
-                onDelete = { tasmeeViewModel.deleteOfflineModel(it) },
-                onClose = { showOfflineModelsSheet = false }
+            TilawaModelSheetContent(
+                initState = initState,
+                onPrepareEngine = { tasmeeViewModel.prepareEngine() },
+                onClearCache = { tasmeeViewModel.clearModelCache() },
+                onClose = { showModelSheet = false }
+            )
+        }
+    }
+
+    if (showSummarySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSummarySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            TasmeeMistakeHistorySheetContent(
+                mistakes = state.mistakeHistory,
+                matchedWords = state.totalMatchedWords,
+                onClose = { showSummarySheet = false }
             )
         }
     }
@@ -562,7 +670,7 @@ fun TasmeeScreen(
                     tasmeeViewModel.selectRange(
                         surahId = surah.id,
                         fromAyah = 1,
-                        toAyah = surah.ayahs.size.coerceAtMost(10).coerceAtLeast(1)
+                        toAyah = surah.ayahs.size.coerceAtMost(7).coerceAtLeast(1)
                     )
                     showSurahPicker = false
                 },
@@ -576,11 +684,12 @@ fun TasmeeScreen(
 private fun CompactStatusStrip(
     text: String,
     isError: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Default.Info,
     onDismiss: (() -> Unit)?
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+        color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.82f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.82f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -589,7 +698,7 @@ private fun CompactStatusStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
-                Icons.Default.Info,
+                icon,
                 contentDescription = null,
                 tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(16.dp)

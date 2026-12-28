@@ -1,51 +1,56 @@
 package com.example.tasmee
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Captures mono 16-bit PCM audio via Android [AudioRecord] with:
- * - Multi-source fallback (`MIC` -> `VOICE_RECOGNITION`)
- * - Multi-sample-rate fallback (`16 kHz` -> `44.1 kHz` -> `48 kHz`) with clean downsampling to 16 kHz
- * - Adaptive noise-floor RMS Voice Activity Detection tuned for soft & loud Quran recitation
- * - Safe final-chunk flush when the user taps Stop (even for quiet recordings)
- * - Explicit error and zero-signal detection so the mic never fails silently
+ * Low-latency continuous audio streamer for Tilawa v6 (`16,000 Hz`, mono, normalized `FloatArray`).
+ *
+ * Features:
+ * - Multi-source fallback (`VOICE_RECOGNITION` -> `MIC` for clean flat speech response).
+ * - Multi-sample-rate fallback (`16 kHz` -> `44.1 kHz` -> `48 kHz`) with clean linear downsampling to 16 kHz.
+ * - Streams every 160 ms frame continuously without VAD clipping so Tilawa tracks natural pauses and breaths.
+ * - Handles Android AudioFocus interruptions (phone calls, alarms, other apps) gracefully.
+ * - Single-session guard ensures two microphone captures can never run simultaneously.
+ * - Detects completely silent/zeroed mic signals and read errors explicitly.
  */
-class TasmeeAudioRecorder {
+class TasmeeAudioRecorder(
+    private val context: Context? = null
+) {
 
     companion object {
         const val SAMPLE_RATE = 16_000
         private const val CHANNELS = 1
         private const val BYTES_PER_SAMPLE = 2
-        private const val READ_CHUNK_MS = 100
+        private const val READ_CHUNK_MS = 160 // Low-latency 160ms streaming frames (2,560 samples @ 16kHz)
 
         private const val INITIAL_SPEECH_RMS_THRESHOLD = 0.008f
         private const val MIN_ADAPTIVE_THRESHOLD = 0.006f
         private const val MAX_ADAPTIVE_THRESHOLD = 0.045f
         private const val NOISE_FLOOR_MULTIPLIER = 2.4f
-        private const val SILENCE_FLUSH_MS = 1_000L
-        private const val MIN_SPEECH_MS = 350L
-        private const val MAX_CHUNK_MS = 6_000L
-        private const val FALLBACK_MAX_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE * 12 // 12s rolling cap
-        private const val FLAT_SIGNAL_ALERT_MS = 2_200L
+        private const val FLAT_SIGNAL_ALERT_MS = 2_400L
         private const val MAX_CONSECUTIVE_READ_ERRORS = 6
 
         private val CANDIDATE_SAMPLE_RATES = intArrayOf(16_000, 44_100, 48_000)
         private val CANDIDATE_AUDIO_SOURCES = intArrayOf(
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
         )
 
         /**
@@ -73,8 +78,8 @@ class TasmeeAudioRecorder {
                 put('m'.code.toByte())
                 put('t'.code.toByte())
                 put(' '.code.toByte())
-                putInt(16) // PCM subchunk size
-                putShort(1.toShort()) // AudioFormat = PCM
+                putInt(16)
+                putShort(1.toShort())
                 putShort(channels.toShort())
                 putInt(sampleRate)
                 putInt(byteRate)
@@ -94,7 +99,6 @@ class TasmeeAudioRecorder {
 
         /**
          * Linearly downsamples mono 16-bit little-endian PCM from [srcSampleRate] to [dstSampleRate].
-         * Returns the input slice directly when rates already match.
          */
         fun downsamplePcm16Mono(
             pcmData: ByteArray,
@@ -125,23 +129,37 @@ class TasmeeAudioRecorder {
             return out
         }
 
+        /**
+         * Converts 16-bit little-endian PCM bytes into normalized [-1.0f, 1.0f] float samples
+         * expected by `TilawaSession.pushAudio(samples, sampleRate = 16_000)`.
+         */
+        fun pcm16LeToFloatArray(pcmData: ByteArray, length: Int = pcmData.size): FloatArray {
+            val safeLen = length.coerceIn(0, pcmData.size) and 1.inv()
+            val sampleCount = safeLen / 2
+            if (sampleCount == 0) return FloatArray(0)
+            val out = FloatArray(sampleCount)
+            var i = 0
+            while (i < sampleCount) {
+                out[i] = readSampleLE(pcmData, i * 2) / 32768f
+                i++
+            }
+            return out
+        }
+
         private fun readSampleLE(buffer: ByteArray, offset: Int): Short {
             val low = buffer[offset].toInt() and 0xFF
             val high = buffer[offset + 1].toInt()
             return ((high shl 8) or low).toShort()
         }
 
-        private fun computeRms(buffer: ByteArray, bytesRead: Int): Float {
-            if (bytesRead < 2) return 0f
+        private fun computeRms(samples: FloatArray): Float {
+            if (samples.isEmpty()) return 0f
             var sumSq = 0.0
-            val sampleCount = bytesRead / 2
-            var i = 0
-            while (i + 1 < bytesRead) {
-                val sample = readSampleLE(buffer, i) / 32768.0
-                sumSq += sample * sample
-                i += 2
+            for (s in samples) {
+                val d = s.toDouble()
+                sumSq += d * d
             }
-            return sqrt(sumSq / sampleCount).toFloat().coerceIn(0f, 1f)
+            return sqrt(sumSq / samples.size).toFloat().coerceIn(0f, 1f)
         }
 
         private fun isCompletelyZero(buffer: ByteArray, bytesRead: Int): Boolean {
@@ -158,13 +176,16 @@ class TasmeeAudioRecorder {
         val readChunkBytes: Int
     )
 
+    private val lock = Any()
     private var audioRecord: AudioRecord? = null
     private var recordingJob: Job? = null
     private val stopRequested = AtomicBoolean(false)
-    private val flushOnStop = AtomicBoolean(false)
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var focusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
 
     val isRecording: Boolean
-        get() = recordingJob?.isActive == true && !stopRequested.get()
+        get() = synchronized(lock) { recordingJob?.isActive == true && !stopRequested.get() }
 
     @SuppressLint("MissingPermission")
     private fun openBestRecorder(): OpenRecorder? {
@@ -201,19 +222,64 @@ class TasmeeAudioRecorder {
         return null
     }
 
+    private fun requestAudioFocus(onInterrupted: (String) -> Unit) {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    onInterrupted("تم إيقاف الميكروفون مؤقتاً بسبب مكالمة أو تطبيق آخر يستخدم الصوت.")
+                }
+            }
+        }
+        focusChangeListener = listener
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(listener)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                focusChangeListener?.let { am.abandonAudioFocus(it) }
+            }
+        }
+        focusChangeListener = null
+    }
+
     @SuppressLint("MissingPermission")
-    fun start(
+    fun startStream(
         scope: CoroutineScope,
         onLevelChanged: (Float) -> Unit,
         onSpeechDetectedChanged: (Boolean) -> Unit,
         onElapsedChanged: (Int) -> Unit,
         onSignalFlat: (Boolean) -> Unit,
-        onSpeechChunkReady: (wavBytes: ByteArray, isFinalFlush: Boolean) -> Unit,
+        onAudioFrame: (samples: FloatArray, sampleRate: Int) -> Unit,
+        onInterrupted: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        stop(flushPendingAudio = false)
+        stop()
         stopRequested.set(false)
-        flushOnStop.set(false)
 
         val opened = openBestRecorder()
         if (opened == null) {
@@ -223,37 +289,32 @@ class TasmeeAudioRecorder {
 
         val recorder = opened.recorder
         val activeSampleRate = opened.sampleRate
-        audioRecord = recorder
+        synchronized(lock) {
+            audioRecord = recorder
+        }
+
+        requestAudioFocus { reason ->
+            stop()
+            onInterrupted(reason)
+        }
 
         try {
             recorder.startRecording()
         } catch (t: Throwable) {
-            audioRecord = null
-            safeReleaseRecorder(recorder)
+            stop()
             onError("تعذّر بدء التسجيل: ${t.localizedMessage ?: "خطأ غير معروف"}")
             return
         }
 
         if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            audioRecord = null
-            safeReleaseRecorder(recorder)
+            stop()
             onError("الميكروفون لم يبدأ التسجيل. أعد المحاولة أو تحقق من صلاحيات النظام.")
             return
         }
 
-        recordingJob = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             val tempBuf = ByteArray(opened.readChunkBytes)
-            val speechStream = ByteArrayOutputStream(SAMPLE_RATE * BYTES_PER_SAMPLE * 4)
-            val fallbackStream = ByteArrayOutputStream(SAMPLE_RATE * BYTES_PER_SAMPLE * 4)
-            val preRollFrames = ArrayDeque<ByteArray>(4)
-            val maxPreRollFrames = 3 // ~300ms pre-roll to preserve leading ف / و / ق consonants
-
-            var hasSpeech = false
             var lastSpeechFlag = false
-            var speechMs = 0L
-            var silenceMs = 0L
-            var chunkMs = 0L
-            var fallbackMs = 0L
             var totalRecordedMs = 0L
             var flatSignalMs = 0L
             var flatAlertSent = false
@@ -291,18 +352,9 @@ class TasmeeAudioRecorder {
                         onElapsedChanged(elapsedSec)
                     }
 
-                    // Keep a bounded rolling buffer of un-sent audio in case the user speaks softly and taps Stop
-                    if (fallbackStream.size() + pcm16k.size <= FALLBACK_MAX_BYTES) {
-                        fallbackStream.write(pcm16k)
-                        fallbackMs += sliceMs
-                    } else if (!hasSpeech) {
-                        fallbackStream.reset()
-                        fallbackStream.write(pcm16k)
-                        fallbackMs = sliceMs
-                    }
-
                     val allZero = isCompletelyZero(pcm16k, pcm16k.size)
-                    val rms = if (allZero) 0f else computeRms(pcm16k, pcm16k.size)
+                    val floats = pcm16LeToFloatArray(pcm16k, pcm16k.size)
+                    val rms = if (allZero) 0f else computeRms(floats)
                     val visualLevel = (rms * 10f).coerceIn(0f, 1f)
                     onLevelChanged(visualLevel)
 
@@ -320,7 +372,6 @@ class TasmeeAudioRecorder {
                         }
                     }
 
-                    // Adaptive noise-floor threshold so quiet mics still trigger speech detection reliably
                     val adaptiveThreshold = maxOf(
                         MIN_ADAPTIVE_THRESHOLD,
                         minOf(MAX_ADAPTIVE_THRESHOLD, maxOf(INITIAL_SPEECH_RMS_THRESHOLD, noiseFloor * NOISE_FLOOR_MULTIPLIER))
@@ -329,107 +380,59 @@ class TasmeeAudioRecorder {
                     if (!isVoiced && !allZero) {
                         noiseFloor = (noiseFloor * 0.92f) + (rms * 0.08f)
                     }
-
                     if (isVoiced != lastSpeechFlag) {
                         lastSpeechFlag = isVoiced
                         onSpeechDetectedChanged(isVoiced)
                     }
 
-                    if (isVoiced) {
-                        if (!hasSpeech) {
-                            hasSpeech = true
-                            speechMs = 0L
-                            silenceMs = 0L
-                            chunkMs = 0L
-                            // Prepend pre-roll audio so initial consonants are never clipped
-                            while (preRollFrames.isNotEmpty()) {
-                                val frame = preRollFrames.removeFirst()
-                                speechStream.write(frame)
-                                chunkMs += (frame.size * 1000L) / (SAMPLE_RATE * BYTES_PER_SAMPLE)
-                            }
-                        }
-                        speechStream.write(pcm16k)
-                        speechMs += sliceMs
-                        silenceMs = 0L
-                        chunkMs += sliceMs
-                    } else if (hasSpeech) {
-                        speechStream.write(pcm16k)
-                        silenceMs += sliceMs
-                        chunkMs += sliceMs
-                    } else {
-                        if (preRollFrames.size >= maxPreRollFrames) {
-                            preRollFrames.removeFirst()
-                        }
-                        preRollFrames.addLast(pcm16k.copyOf())
-                    }
-
-                    val shouldFlush = hasSpeech && speechMs >= MIN_SPEECH_MS && (
-                        silenceMs >= SILENCE_FLUSH_MS || chunkMs >= MAX_CHUNK_MS
-                        )
-                    if (shouldFlush) {
-                        val pcm = speechStream.toByteArray()
-                        speechStream.reset()
-                        fallbackStream.reset()
-                        preRollFrames.clear()
-                        fallbackMs = 0L
-                        hasSpeech = false
-                        speechMs = 0L
-                        silenceMs = 0L
-                        chunkMs = 0L
-                        onSpeechChunkReady(encodePcm16ToWav(pcm), false)
-                    }
+                    // Stream continuously to Tilawa v6 (never drop pauses or soft consonants!)
+                    onAudioFrame(floats, SAMPLE_RATE)
                 }
             } catch (_: Throwable) {
                 // Stopped gracefully or interrupted
             } finally {
-                val shouldEmitFinal = flushOnStop.get()
-                if (shouldEmitFinal) {
-                    val finalPcm = when {
-                        hasSpeech && speechMs >= 250L && speechStream.size() >= 6_400 -> speechStream.toByteArray()
-                        fallbackMs >= 450L && fallbackStream.size() >= 6_400 && !flatAlertSent -> fallbackStream.toByteArray()
-                        else -> ByteArray(0)
-                    }
-                    if (finalPcm.isNotEmpty()) {
-                        onSpeechChunkReady(encodePcm16ToWav(finalPcm), true)
-                    }
-                }
                 onSpeechDetectedChanged(false)
                 onLevelChanged(0f)
                 onElapsedChanged(0)
-                if (audioRecord === recorder) {
-                    audioRecord = null
+                abandonAudioFocus()
+                synchronized(lock) {
+                    if (audioRecord === recorder) {
+                        audioRecord = null
+                    }
                 }
                 safeReleaseRecorder(recorder)
             }
+        }
+        synchronized(lock) {
+            recordingJob = job
         }
     }
 
     /**
-     * Stops recording cleanly without deadlocking the main thread.
-     * When [flushPendingAudio] is `true`, the IO loop emits the last buffered audio chunk for transcription.
+     * Stops microphone capture and releases all hardware/focus resources cleanly without blocking UI.
      */
-    fun stop(flushPendingAudio: Boolean = false) {
-        flushOnStop.set(flushPendingAudio)
+    fun stop() {
         stopRequested.set(true)
-        val recorder = audioRecord
-        if (recorder != null) {
+        val recorderToRelease: AudioRecord?
+        val jobToCancel: Job?
+        synchronized(lock) {
+            recorderToRelease = audioRecord
+            audioRecord = null
+            jobToCancel = recordingJob
+            recordingJob = null
+        }
+        if (recorderToRelease != null) {
             try {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    recorder.stop()
+                if (recorderToRelease.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorderToRelease.stop()
                 }
             } catch (_: Throwable) {
             }
         }
-        if (!flushPendingAudio) {
-            val job = recordingJob
-            recordingJob = null
-            job?.cancel()
-            if (recorder != null && audioRecord === recorder) {
-                audioRecord = null
-                safeReleaseRecorder(recorder)
-            }
-        } else {
-            recordingJob = null
+        jobToCancel?.cancel()
+        abandonAudioFocus()
+        if (recorderToRelease != null) {
+            safeReleaseRecorder(recorderToRelease)
         }
     }
 

@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +21,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Search
@@ -51,10 +51,11 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.Surah
 import com.example.data.model.normalizeArabicForSearch
 import com.example.data.model.toArabicDigits
-import com.example.tasmee.AVAILABLE_WHISPER_OFFLINE_MODELS
 import com.example.tasmee.MutashabihatEntry
-import com.example.tasmee.WhisperModelDownloadStatus
-import com.example.tasmee.WhisperOfflineModelInfo
+import com.example.tasmee.TILAWA_V6_LITE_ASSETS
+import com.example.tasmee.TILAWA_V6_LITE_TOTAL_MB_TEXT
+import com.example.tasmee.TasmeeMistakeInfo
+import com.example.tasmee.TilawaInitState
 import com.example.ui.theme.LocalAlDanafColors
 import com.example.ui.theme.UthmanicHafsFontFamily
 import java.util.Locale
@@ -227,19 +228,21 @@ fun MutashabihatSheetContent(
 }
 
 @Composable
-fun WhisperOfflineModelsSheetContent(
-    statuses: Map<String, WhisperModelDownloadStatus>,
-    onDownload: (WhisperOfflineModelInfo) -> Unit,
-    onCancel: (String) -> Unit,
-    onDelete: (WhisperOfflineModelInfo) -> Unit,
+fun TilawaModelSheetContent(
+    initState: TilawaInitState,
+    onPrepareEngine: () -> Unit,
+    onClearCache: () -> Unit,
     onClose: () -> Unit
 ) {
+    val isCached = initState is TilawaInitState.Ready ||
+        (initState is TilawaInitState.NotLoaded && initState.isCachedOnDevice)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp)
-            .testTag("whisper_offline_models_sheet"),
+            .testTag("tilawa_models_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
@@ -249,194 +252,291 @@ fun WhisperOfflineModelsSheetContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "نماذج Whisper أوفلاين",
+                    text = "محرّك Tilawa v6 Lite",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "نماذج قرآنية مضغوطة (Tarteel GGML) مع توضيح الحجم الفعلي",
+                    text = "الحجم الكلي: $TILAWA_V6_LITE_TOTAL_MB_TEXT ميجابايت • تحميل لمرة واحدة",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onClose, modifier = Modifier.testTag("whisper_models_close_button")) {
+            IconButton(onClick = onClose, modifier = Modifier.testTag("tilawa_models_close_button")) {
                 Icon(Icons.Default.Close, contentDescription = "إغلاق")
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        TILAWA_V6_LITE_ASSETS.forEach { asset ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    if (isCached) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Default.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp)
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = asset.nameAr,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = asset.fileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "${asset.sizeMbFormatted} م.ب",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        when (initState) {
+            is TilawaInitState.Loading -> {
+                val dlMb = String.format(Locale.US, "%.1f", initState.loadedBytes / (1024.0 * 1024.0))
+                val totalMb = String.format(Locale.US, "%.1f", initState.totalBytes / (1024.0 * 1024.0))
+                val pct = (initState.progress * 100f).toInt().coerceIn(0, 100)
+                LinearProgressIndicator(
+                    progress = { initState.progress.coerceIn(0.02f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape)
                 )
                 Text(
-                    text = "بمجرد تحميل النموذج يعمل التسميع مباشرة على جهازك بدون إنترنت عبر محرك whisper.cpp المدمج (الأفضل على أجهزة arm64-v8a).",
+                    text = "${initState.stageAr} ($dlMb / $totalMb م.ب • $pct%)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            is TilawaInitState.Ready -> {
+                val savedMb = String.format(Locale.US, "%.1f", initState.cachedBytes / (1024.0 * 1024.0))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "نشط وأوفلاين ($savedMb م.ب)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onClearCache,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("tilawa_clear_cache_button")
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("مسح الكاش")
+                    }
+                }
+            }
+            is TilawaInitState.NotLoaded -> {
+                if (initState.isCachedOnDevice) {
+                    val savedMb = String.format(Locale.US, "%.1f", initState.cachedBytes / (1024.0 * 1024.0))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onPrepareEngine,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("تشغيل المحرك ($savedMb م.ب)")
+                        }
+                        OutlinedButton(
+                            onClick = onClearCache,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("حذف")
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onPrepareEngine,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تحميل وتجهيز النموذج ($TILAWA_V6_LITE_TOTAL_MB_TEXT م.ب)")
+                    }
+                }
+            }
+            is TilawaInitState.Failed -> {
+                Text(
+                    text = initState.messageAr,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(
+                    onClick = onPrepareEngine,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("إعادة المحاولة")
+                }
+            }
+        }
+
+        // License & attribution transparency
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "التراخيص والبيانات",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = "• المحرك: dev.tilawa:tilawa-android:3.0.0 (MIT License — yazinsai/tilawa) ويعمل محلياً عبر ONNX Runtime مع إيقاف التتبع (telemetry = false).\n• الرواية المدعومة: حفص عن عاصم فقط (مرجع ref-v6-45).\n• نص العرض: quran_uthmani.json وخطوط مصحف المدينة داخل التطبيق دون أي تعديل.\n• عند التوزيع التجاري راجع تراخيص أوزان النماذج ومصادر البيانات بشكل منفصل على github.com/yazinsai/tilawa.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
         }
+    }
+}
 
-        AVAILABLE_WHISPER_OFFLINE_MODELS.forEach { model ->
-            val status = statuses[model.id] ?: WhisperModelDownloadStatus.NotDownloaded
+@Composable
+fun TasmeeMistakeHistorySheetContent(
+    mistakes: List<TasmeeMistakeInfo>,
+    matchedWords: Int,
+    onClose: () -> Unit
+) {
+    val total = (matchedWords + mistakes.size).coerceAtLeast(1)
+    val accuracy = ((matchedWords * 100f) / total).toInt().coerceIn(0, 100)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+            .testTag("tasmee_summary_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "ملخص جلسة التسميع",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "الدقة: ${accuracy.toArabicDigits()}% • كلمات صحيحة: ${matchedWords.toArabicDigits()} • ملاحظات: ${mistakes.size.toArabicDigits()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "إغلاق")
+            }
+        }
+
+        if (mistakes.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    1.dp,
-                    if (status is WhisperModelDownloadStatus.Downloaded) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                    }
-                ),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "ما شاء الله! لم يتم تسجيل أي خطأ حفظ مؤكد في هذه الجلسة.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(20.dp)
+                )
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("whisper_model_card_${model.id}")
+                    .heightIn(max = 360.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                items(mistakes, key = { it.id.ifBlank { "${it.wordIndex}_${it.errorType.id}" } }) { m ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = model.nameAr,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = model.descriptionAr,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "${model.sizeMbFormatted} م.ب",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
-                        }
-                    }
-
-                    when (status) {
-                        is WhisperModelDownloadStatus.NotDownloaded -> {
-                            Button(
-                                onClick = { onDownload(model) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("download_whisper_model_${model.id}")
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("تحميل النموذج (${model.sizeMbFormatted} ميجابايت)")
-                            }
-                        }
-                        is WhisperModelDownloadStatus.Downloading -> {
-                            val dlMb = String.format(Locale.US, "%.1f", status.downloadedBytes / (1024.0 * 1024.0))
-                            val totalMb = String.format(Locale.US, "%.1f", status.totalBytes / (1024.0 * 1024.0))
-                            val pct = (status.progress * 100f).toInt().coerceIn(0, 100)
-                            LinearProgressIndicator(
-                                progress = { status.progress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .clip(CircleShape)
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "$dlMb / $totalMb م.ب ($pct%)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "${m.errorType.labelAr} • ${m.surahName} (${m.ayahNumber.toArabicDigits()})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
                                 )
-                                OutlinedButton(
-                                    onClick = { onCancel(model.id) },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Text("إلغاء")
-                                }
+                                Text(
+                                    text = "المتوقع: «${m.expectedWord}» — ${m.heardWord}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
-                        }
-                        is WhisperModelDownloadStatus.Downloaded -> {
-                            val savedMb = String.format(Locale.US, "%.1f", status.sizeBytes / (1024.0 * 1024.0))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "محمَّل محلياً ($savedMb م.ب)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { onDelete(model) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("delete_whisper_model_${model.id}")
-                                ) {
-                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("حذف")
-                                }
-                            }
-                        }
-                        is WhisperModelDownloadStatus.Failed -> {
                             Text(
-                                text = status.messageAr,
+                                text = "${(m.confidence * 100).toInt().toArabicDigits()}%",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
                             )
-                            Button(
-                                onClick = { onDownload(model) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text("إعادة المحاولة (${model.sizeMbFormatted} م.ب)")
-                            }
                         }
                     }
                 }
