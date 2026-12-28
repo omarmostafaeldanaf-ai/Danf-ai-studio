@@ -18,7 +18,7 @@ data class TasmeeAlignmentOutcome(
 /**
  * Pure-Kotlin Quranic recitation normalization, auto-detection, and word-by-word alignment engine.
  * Preserves authentic Arabic distinction (e.g., و vs ف) while normalizing STT orthographic quirks
- * (diacritics, hamza forms, tatweel, dagger alef, Uthmani vs standard spelling).
+ * (diacritics, hamza forms, tatweel, dagger alef, Uthmani vs standard spelling, and Muqatta'at openings).
  */
 object TasmeeEngine {
 
@@ -26,6 +26,7 @@ object TasmeeEngine {
 
     private val BASMALAH_NORMALIZED = listOf("بسم", "الله", "الرحمن", "الرحيم")
 
+    // Keys and values are strictly in post-normalization form (no hamza/tashkeel/ta-marbuta/alef-maqsura).
     private val UTHMANI_SPELLING_MAP = mapOf(
         "الصلوه" to "الصلاه",
         "الزكوه" to "الزكاه",
@@ -35,12 +36,19 @@ object TasmeeEngine {
         "النجوه" to "النجاه",
         "مشكوه" to "مشكاه",
         "الرحمن" to "الرحمان",
+        "السموت" to "السماوات",
         "السموات" to "السماوات",
+        "سموت" to "سماوات",
+        "الصلوت" to "الصلاوات",
+        "الصلوات" to "الصلاوات",
+        "اوليك" to "اوليك",
+        "اولءك" to "اوليك",
+        "هاولاء" to "هولا",
+        "هولا" to "هولا",
         "ذلك" to "ذالك",
-        "اولئك" to "اولائك",
+        "ذالك" to "ذالك",
         "هذا" to "هاذا",
         "هذه" to "هاذه",
-        "هؤلاء" to "هاولاء",
         "لكن" to "لاكن",
         "اله" to "الاه",
         "الاله" to "الالاه",
@@ -48,12 +56,86 @@ object TasmeeEngine {
         "اسمعيل" to "اسماعيل",
         "اسحق" to "اسحاق",
         "سليمن" to "سليمان",
-        "القران" to "القرآن",
-        "ياايها" to "ياايها",
-        "العلماء" to "العلما",
-        "ان" to "ان",
-        "شيئا" to "شيئا",
-        "شيء" to "شي"
+        "القران" to "القران",
+        "الكتٰب" to "الكتاب",
+        "الكتب" to "الكتاب",
+        "العلمين" to "العالمين",
+        "الصلحت" to "الصالحات",
+        "الظلمين" to "الظالمين",
+        "الكفرين" to "الكافرين",
+        "الكفرون" to "الكافرون",
+        "الملكه" to "الملايكه",
+        "المليكه" to "الملايكه",
+        "الملايكه" to "الملايكه",
+        "الشيطين" to "الشياطين",
+        "الشياطين" to "الشياطين",
+        "شيطينهم" to "شياطينهم",
+        "اليسر" to "اليسر",
+        "العلما" to "العلما",
+        "سوا" to "سوا",
+        "شي" to "شي"
+    )
+
+    // Spoken expansions produced by Whisper when a reciter reads Quranic Muqatta'at (huruf muqatta'ah).
+    private val MUQATTAAT_EXPANSIONS: Map<String, List<List<String>>> = mapOf(
+        "الم" to listOf(
+            listOf("الف", "لام", "ميم"),
+            listOf("الم")
+        ),
+        "المص" to listOf(
+            listOf("الف", "لام", "ميم", "صاد"),
+            listOf("المص")
+        ),
+        "الر" to listOf(
+            listOf("الف", "لام", "را"),
+            listOf("الر")
+        ),
+        "المر" to listOf(
+            listOf("الف", "لام", "ميم", "را"),
+            listOf("المر")
+        ),
+        "كهيعص" to listOf(
+            listOf("كاف", "ها", "يا", "عين", "صاد"),
+            listOf("كهيعص")
+        ),
+        "طه" to listOf(
+            listOf("طا", "ها"),
+            listOf("طه")
+        ),
+        "طسم" to listOf(
+            listOf("طا", "سين", "ميم"),
+            listOf("طسم")
+        ),
+        "طس" to listOf(
+            listOf("طا", "سين"),
+            listOf("طس")
+        ),
+        "يس" to listOf(
+            listOf("يا", "سين"),
+            listOf("ياسين"),
+            listOf("يس")
+        ),
+        "ص" to listOf(
+            listOf("صاد"),
+            listOf("ص")
+        ),
+        "حم" to listOf(
+            listOf("حا", "ميم"),
+            listOf("حاميم"),
+            listOf("حم")
+        ),
+        "عسق" to listOf(
+            listOf("عين", "سين", "قاف"),
+            listOf("عسق")
+        ),
+        "ق" to listOf(
+            listOf("قاف"),
+            listOf("ق")
+        ),
+        "ن" to listOf(
+            listOf("نون"),
+            listOf("ن")
+        )
     )
 
     fun normalizeWord(raw: String): String {
@@ -70,7 +152,7 @@ object TasmeeEngine {
                 'ى', 'ئ' -> sb.append('ي')
                 'ؤ' -> sb.append('و')
                 'ة' -> sb.append('ه')
-                'ـ', '،', '.', '؟', '!', ':', ';', '"', '\'', '(', ')', '﴿', '﴾', '۞', '۩' -> Unit
+                'ـ', '،', '.', '؟', '!', ':', ';', '"', '\'', '(', ')', '﴿', '﴾', '۞', '۩', '«', '»' -> Unit
                 else -> {
                     if (ch in '\u0621'..'\u064A') {
                         sb.append(ch)
@@ -84,27 +166,22 @@ object TasmeeEngine {
 
     private fun canonicalizeSpelling(word: String): String {
         if (word.isEmpty()) return word
-        // Map common Uthmani / standard spellings to one canonical token
-        UTHMANI_SPELLING_MAP[word]?.let { return it }
-        // Collapse dagger-alef orthographic mismatch like سموات vs سماوات
-        return word
+        val noStandaloneHamza = word.replace("ء", "")
+        UTHMANI_SPELLING_MAP[noStandaloneHamza]?.let { return it }
+        return noStandaloneHamza
             .replace("السموت", "السماوات")
             .replace("السموات", "السماوات")
-            .replace("الرحمان", "الرحمان")
             .replace("الرحمن", "الرحمان")
             .replace("العلمين", "العالمين")
-            .replace("الصالحات", "الصالحات")
             .replace("الصلحت", "الصالحات")
             .replace("الظلمين", "الظالمين")
-            .replace("الكتٰب", "الكتاب")
+            .replace("الكفرين", "الكافرين")
             .replace("الكتب", "الكتاب")
-            .replace("ايها", "ايها")
-            .replace("ء", "")
     }
 
     fun tokenizeTranscript(transcript: String): List<String> {
         return transcript
-            .split(Regex("[\\s،,.;:!?؟]+"))
+            .split(Regex("[\\s،,.;:!?؟«»()\\[\\]{}]+"))
             .map { normalizeWord(it) }
             .filter { it.isNotEmpty() }
     }
@@ -150,11 +227,14 @@ object TasmeeEngine {
         if (spoken.isEmpty() || expected.isEmpty()) return false
         if (spoken == expected) return true
 
-        // Allow stripping optional internal 'ا' (Uthmani omitted alef like عالَمين / علمين)
-        if (spoken.replace("ا", "") == expected.replace("ا", "") && abs(spoken.length - expected.length) <= 1) {
-            if (spoken.length >= 3 && expected.length >= 3 && spoken.first() == expected.first()) {
-                return true
-            }
+        // Allow stripping optional internal 'ا' (Uthmani omitted dagger alef like عالَمين / علمين or سماوات / سموت)
+        val spokenNoAlef = spoken.replace("ا", "")
+        val expectedNoAlef = expected.replace("ا", "")
+        if (spokenNoAlef == expectedNoAlef && spoken.first() == expected.first()) {
+            val lenDiff = abs(spoken.length - expected.length)
+            val minLen = min(spoken.length, expected.length)
+            if (lenDiff == 1 && minLen >= 3) return true
+            if (lenDiff == 2 && minLen >= 5) return true
         }
 
         // Strict prefix guard: never confuse و/ف/ب/ك/ل prefix differences on short words
@@ -163,9 +243,30 @@ object TasmeeEngine {
         if (min(spoken.length, expected.length) <= 3) return false
 
         // For longer words (4+ chars), allow at most 1 edit distance if first letter matches
-        // (protects against minor Whisper spelling variations like هاذا / هذا or يؤمنون / يومنون)
+        // (protects against minor Whisper spelling variations like يؤمنون / يومنون or ملائكة / مليكة)
         if (spoken.first() != expected.first()) return false
         return levenshtein(spoken, expected) <= 1
+    }
+
+    private fun matchMuqattaatAt(
+        spoken: List<String>,
+        sIdx: Int,
+        expectedNormalized: String
+    ): Int {
+        val variants = MUQATTAAT_EXPANSIONS[expectedNormalized] ?: return 0
+        for (variant in variants) {
+            if (sIdx + variant.size <= spoken.size) {
+                var allOk = true
+                for (k in variant.indices) {
+                    if (normalizeWord(spoken[sIdx + k]) != variant[k]) {
+                        allOk = false
+                        break
+                    }
+                }
+                if (allOk) return variant.size
+            }
+        }
+        return 0
     }
 
     /**
@@ -193,10 +294,13 @@ object TasmeeEngine {
         var bestRatio = 0f
 
         for (ayah in allAyahs) {
-            val ayahTokens = ayah.normalizedText
+            val ayahTokens = ayah.text
                 .split(Regex("\\s+"))
-                .map { canonicalizeSpelling(it.trim()) }
-                .filter { it.isNotEmpty() }
+                .mapNotNull { raw ->
+                    val t = raw.trim()
+                    if (t.isEmpty() || t in STANDALONE_ORNAMENTS) null
+                    else normalizeWord(t).takeIf { it.isNotEmpty() }
+                }
             if (ayahTokens.size < 2) continue
 
             // Score best contiguous alignment starting near the beginning of the ayah
@@ -283,11 +387,22 @@ object TasmeeEngine {
             }
         }
 
-        // Avoid false mistakes when Whisper chunk overlaps the immediately preceding 1-2 matched words
+        // Avoid false mistakes when Whisper chunk overlaps the immediately preceding 1-3 matched words
         if (startWordIndex > 0 && spoken.isNotEmpty()) {
-            val prevWord = words[startWordIndex - 1].normalizedText
-            if (wordsMatch(spoken.first(), prevWord) && !wordsMatch(spoken.first(), words[startWordIndex].normalizedText)) {
-                spoken = spoken.drop(1)
+            val maxOverlap = min(3, min(startWordIndex, spoken.size))
+            var overlapToDrop = 0
+            for (k in maxOverlap downTo 1) {
+                val matchesPrevSlice = (0 until k).all { offset ->
+                    wordsMatch(spoken[offset], words[startWordIndex - k + offset].normalizedText)
+                }
+                val alreadyMatchesCurrent = wordsMatch(spoken.first(), words[startWordIndex].normalizedText)
+                if (matchesPrevSlice && !alreadyMatchesCurrent) {
+                    overlapToDrop = k
+                    break
+                }
+            }
+            if (overlapToDrop > 0) {
+                spoken = spoken.drop(overlapToDrop)
             }
             if (spoken.isEmpty()) {
                 return TasmeeAlignmentOutcome(
@@ -309,6 +424,16 @@ object TasmeeEngine {
         while (sIdx < spoken.size && idx < mutable.size) {
             val heard = spoken[sIdx]
             val expected = mutable[idx]
+
+            // Match Muqatta'at openings (e.g., "ألف لام ميم" -> "الٓمٓ")
+            val muqattaatConsumed = matchMuqattaatAt(spoken, sIdx, expected.normalizedText)
+            if (muqattaatConsumed > 0) {
+                mutable[idx] = expected.copy(status = TasmeeWordStatus.MATCHED)
+                idx++
+                matchedCount++
+                sIdx += muqattaatConsumed
+                continue
+            }
 
             if (wordsMatch(heard, expected.normalizedText)) {
                 mutable[idx] = expected.copy(status = TasmeeWordStatus.MATCHED)

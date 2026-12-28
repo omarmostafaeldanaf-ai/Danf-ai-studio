@@ -2035,7 +2035,7 @@ private fun MushafUthmanicFallbackBody(
 }
 
 @Composable
-private fun QcfBasmalahRow(
+internal fun QcfBasmalahRow(
     basmalahQcfFont: FontFamily?,
     fontSizeSp: Float,
     textColor: Color,

@@ -5,19 +5,14 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,16 +24,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CompareArrows
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
@@ -48,7 +40,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,11 +47,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,36 +60,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.model.formatHizbAndRub
-import com.example.data.model.formatJuzOrdinalAr
-import com.example.data.model.formatSurahHeaderCornerName
+import com.example.data.local.MushafPageCacheManager
+import com.example.data.local.QcfMushafPageData
+import com.example.data.model.QuranFontWeight
 import com.example.data.model.toArabicDigits
 import com.example.tasmee.AVAILABLE_WHISPER_OFFLINE_MODELS
 import com.example.tasmee.TasmeeEngineMode
 import com.example.tasmee.TasmeeMode
 import com.example.tasmee.TasmeeStep
 import com.example.tasmee.TasmeeViewModel
-import com.example.tasmee.TasmeeWord
-import com.example.tasmee.TasmeeWordStatus
 import com.example.tasmee.WhisperModelDownloadStatus
-import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.LocalAlDanafColors
-import com.example.ui.theme.UthmanicHafsFontFamily
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TasmeeScreen(
+    mushafCacheManager: MushafPageCacheManager,
+    quranFontWeight: QuranFontWeight = QuranFontWeight.NORMAL,
     onOpenQuranPage: (Int) -> Unit,
     onBack: () -> Unit,
     tasmeeViewModel: TasmeeViewModel = viewModel()
@@ -114,6 +97,26 @@ fun TasmeeScreen(
     var showSurahPicker by remember { mutableStateOf(false) }
     var permissionDeniedBanner by remember { mutableStateOf(false) }
 
+    // Load exact King Fahd Complex Madinah Mushaf QCF v2 font/layout for the active Tasmee page
+    var activeQcfPageData by remember { mutableStateOf<QcfMushafPageData?>(null) }
+    val basmalahQcfFont = remember(mushafCacheManager) { mushafCacheManager.getBasmalahQcfFont() }
+    val basmalahQcfTypeface = remember(mushafCacheManager) { mushafCacheManager.getBasmalahQcfTypeface() }
+
+    val targetPage = state.detectedPage
+    LaunchedEffect(targetPage, mushafCacheManager) {
+        if (targetPage != null) {
+            val cached = mushafCacheManager.getCachedPage(targetPage)
+            if (cached != null) {
+                activeQcfPageData = cached
+            } else {
+                activeQcfPageData = mushafCacheManager.getOrLoadPage(targetPage)
+            }
+            mushafCacheManager.prefetchAround(targetPage)
+        } else {
+            activeQcfPageData = null
+        }
+    }
+
     val anyModelDownloaded = remember(modelStatuses) {
         modelStatuses.values.any { it is WhisperModelDownloadStatus.Downloaded }
     }
@@ -124,6 +127,9 @@ fun TasmeeScreen(
         surahs.firstOrNull { it.id == state.selectedSurahId }
     }
     val maxAyahInSurah = (selectedSurah?.ayahs?.size ?: 7).coerceAtLeast(1)
+    val surahNameResolver: (Int) -> String = remember(surahs) {
+        { id -> surahs.firstOrNull { it.id == id }?.name.orEmpty() }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -187,13 +193,8 @@ fun TasmeeScreen(
             }
         )
     } else {
-        // STEP 2: Full-screen Madinah Mushaf-style blank recitation page
         val frameColor = extendedColors.mushafFrame
         val textColor = MaterialTheme.colorScheme.onBackground
-        val hasMetadata = state.detectedSurahName != null && state.detectedSurahId != null
-        val visibleWords = remember(state.words) {
-            state.words.filter { it.status != TasmeeWordStatus.HIDDEN }
-        }
 
         Column(
             modifier = Modifier
@@ -262,7 +263,7 @@ fun TasmeeScreen(
                 }
             }
 
-            // Optional concise inline alert strip for mic denial / missing key / errors
+            // Concise inline alert strips for mic denial / missing key / flat signal / errors
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -300,237 +301,24 @@ fun TasmeeScreen(
                 }
             }
 
-            // Full-page Mushaf canvas matching QuranScreen styling exactly
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                val isLandscape = maxWidth > maxHeight
-                val minPageHeight = (maxHeight - 8.dp).coerceAtLeast(300.dp)
-                val horizontalPad = if (isLandscape) 24.dp else 16.dp
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = minPageHeight)
-                            .padding(horizontal = horizontalPad, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        // Top Mushaf inner block: Corner Header + Banner + Basmalah + Recited Words
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            // Top corner header (Juz on right, Surah name on left) — identical to MushafPageView
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 24.dp)
-                                        .padding(bottom = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = state.activeJuz?.let { formatJuzOrdinalAr(it) } ?: "",
-                                        fontFamily = AmiriFontFamily,
-                                        fontSize = if (isLandscape) 18.sp else 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = textColor.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("tasmee_mushaf_juz_header")
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = state.detectedSurahName?.let { formatSurahHeaderCornerName(it) } ?: "",
-                                        fontFamily = AmiriFontFamily,
-                                        fontSize = if (isLandscape) 18.sp else 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = textColor.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier.testTag("tasmee_mushaf_surah_header")
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(
-                                color = frameColor.copy(alpha = 0.22f),
-                                thickness = 0.7.dp,
-                                modifier = Modifier.padding(bottom = 10.dp)
-                            )
-
-                            // Ornate Surah Banner Cartouche (shown immediately in RANGE mode, or once detected in AUTO_BLANK mode)
-                            AnimatedVisibility(visible = hasMetadata, enter = fadeIn()) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    val sId = state.detectedSurahId ?: 1
-                                    val sName = state.detectedSurahName ?: ""
-                                    SurahBannerCartouche(
-                                        surahId = sId,
-                                        surahName = sName,
-                                        frameColor = frameColor,
-                                        accentColor = MaterialTheme.colorScheme.primary,
-                                        isLandscape = isLandscape
-                                    )
-                                    if (state.showBasmalahBeforeFirstAyah) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                                            fontFamily = UthmanicHafsFontFamily,
-                                            fontSize = if (isLandscape) 26.sp else 23.sp,
-                                            lineHeight = if (isLandscape) 44.sp else 38.sp,
-                                            color = textColor,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.padding(vertical = 4.dp)
-                                        )
-                                    }
-                                    if (state.mode == TasmeeMode.RANGE) {
-                                        Text(
-                                            text = "من آية ${state.selectedFromAyah.toArabicDigits()} إلى آية ${state.selectedToAyah.toArabicDigits()}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = frameColor.copy(alpha = 0.85f),
-                                            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                }
-                            }
-
-                            // Pure blank Mushaf writing area — fills organically in Madinah Mushaf font as you recite
-                            if (visibleWords.isEmpty() || (visibleWords.size == 1 && visibleWords.first().status == TasmeeWordStatus.CURRENT && state.totalMatchedWords == 0)) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = if (hasMetadata) 64.dp else 120.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (state.listening.isListening) {
-                                        Icon(
-                                            imageVector = Icons.Default.GraphicEq,
-                                            contentDescription = null,
-                                            tint = frameColor.copy(alpha = 0.5f),
-                                            modifier = Modifier.size(34.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = when {
-                                            state.listening.isProcessingChunk ->
-                                                "جارٍ تحليل الصوت والتعرف على الآية..."
-                                            state.listening.isListening && state.mode == TasmeeMode.AUTO_BLANK ->
-                                                "ابدأ التلاوة وسأتعرف على السورة والآية تلقائياً..."
-                                            state.listening.isListening ->
-                                                "جارٍ الاستماع... ابدأ القراءة"
-                                            state.mode == TasmeeMode.AUTO_BLANK ->
-                                                "صفحة مصحف فارغة — اضغط الميكروفون وابدأ من أي موضع"
-                                            else ->
-                                                "صفحة جاهزة للتسميع — اضغط الميكروفون وابدأ القراءة"
-                                        },
-                                        fontFamily = AmiriFontFamily,
-                                        fontSize = 16.sp,
-                                        color = textColor.copy(alpha = 0.48f),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    if (state.listening.lastTranscript.isNotBlank() && state.words.isEmpty()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = frameColor.copy(alpha = 0.1f),
-                                            modifier = Modifier.padding(top = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = "سمعت: «${state.listening.lastTranscript}» — اقرأ جملة أطول من الآية لتحديد الموضع.",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = textColor.copy(alpha = 0.72f),
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                                    FlowRow(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 6.dp)
-                                            .testTag("tasmee_mushaf_words_flow"),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        visibleWords.forEach { word ->
-                                            if (word.status == TasmeeWordStatus.CURRENT) return@forEach
-                                            TasmeeMushafWord(
-                                                word = word,
-                                                onMistakeTap = { tasmeeViewModel.openMutashabihatForMistake() }
-                                            )
-                                            if (word.isLastWordOfAyah) {
-                                                Text(
-                                                    text = "\uFD3F${word.ayahNumber.toArabicDigits()}\uFD3E",
-                                                    fontFamily = UthmanicHafsFontFamily,
-                                                    fontSize = 22.sp,
-                                                    color = extendedColors.goldAccent,
-                                                    modifier = Modifier.align(Alignment.CenterVertically)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Bottom Mushaf footer (Hizb/Rub on right, ornate WahyPageNumberOrnament on left)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 16.dp)
-                        ) {
-                            if (state.activeHizbQuarter != null && state.detectedPage != null) {
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        val (hizb, rubLabel) = formatHizbAndRub(state.activeHizbQuarter!!)
-                                        Text(
-                                            text = "الحزب ${hizb.toArabicDigits()} • $rubLabel",
-                                            style = if (isLandscape) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        WahyPageNumberOrnament(
-                                            pageNumber = state.detectedPage!!,
-                                            isDark = extendedColors.isDark,
-                                            isLandscape = isLandscape
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            // Authentic King Fahd Complex Madinah Mushaf page body (exact 15 lines + native verse rosettes)
+            TasmeeMushafPageBody(
+                state = state,
+                qcfPageData = activeQcfPageData?.takeIf { it.pageNumber == targetPage },
+                basmalahQcfFont = basmalahQcfFont,
+                basmalahQcfTypeface = basmalahQcfTypeface,
+                quranFontWeight = quranFontWeight,
+                surahNameResolver = surahNameResolver,
+                onMistakeTap = { tasmeeViewModel.openMutashabihatForMistake() },
+                modifier = Modifier.weight(1f)
+            )
 
             // Mistake pause action card (only when stopped on a mistake)
             val activeMistake = state.mistake
             if (state.isPausedOnMistake && activeMistake != null) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -637,7 +425,7 @@ fun TasmeeScreen(
                 }
             }
 
-            // Compact bottom microphone dock
+            // Bottom microphone dock with live waveform + timer
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 tonalElevation = 4.dp,
@@ -735,7 +523,6 @@ fun TasmeeScreen(
         }
     }
 
-    // Mutashabihat Bottom Sheet
     if (state.activeMutashabihat.isNotEmpty()) {
         ModalBottomSheet(
             onDismissRequest = { tasmeeViewModel.dismissMutashabihat() },
@@ -748,7 +535,6 @@ fun TasmeeScreen(
         }
     }
 
-    // Offline Whisper Models Bottom Sheet
     if (showOfflineModelsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showOfflineModelsSheet = false },
@@ -764,7 +550,6 @@ fun TasmeeScreen(
         }
     }
 
-    // Surah Picker Bottom Sheet
     if (showSurahPicker) {
         ModalBottomSheet(
             onDismissRequest = { showSurahPicker = false },
@@ -788,63 +573,6 @@ fun TasmeeScreen(
 }
 
 @Composable
-private fun TasmeeMushafWord(
-    word: TasmeeWord,
-    onMistakeTap: () -> Unit
-) {
-    val extendedColors = LocalAlDanafColors.current
-    when (word.status) {
-        TasmeeWordStatus.MATCHED -> {
-            Text(
-                text = word.displayText,
-                fontFamily = UthmanicHafsFontFamily,
-                fontSize = 25.sp,
-                lineHeight = 42.sp,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-        }
-        TasmeeWordStatus.REVEALED_BY_HINT -> {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = extendedColors.goldAccent.copy(alpha = 0.22f)
-            ) {
-                Text(
-                    text = word.displayText,
-                    fontFamily = UthmanicHafsFontFamily,
-                    fontSize = 25.sp,
-                    lineHeight = 42.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                )
-            }
-        }
-        TasmeeWordStatus.MISTAKE -> {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                border = BorderStroke(1.4.dp, MaterialTheme.colorScheme.error),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onMistakeTap() }
-                    .testTag("tasmee_mistake_word_${word.globalWordIndex}")
-            ) {
-                Text(
-                    text = word.displayText,
-                    fontFamily = UthmanicHafsFontFamily,
-                    fontSize = 25.sp,
-                    lineHeight = 42.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-        }
-        else -> Unit
-    }
-}
-
-@Composable
 private fun CompactStatusStrip(
     text: String,
     isError: Boolean,
@@ -852,7 +580,7 @@ private fun CompactStatusStrip(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

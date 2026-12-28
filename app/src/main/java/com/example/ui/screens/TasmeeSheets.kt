@@ -176,7 +176,7 @@ fun MutashabihatSheetContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${entry.ayah.surahName} • آية ${entry.ayah.numberInSurah.toArabicDigits()} • ص ${entry.ayah.page.toArabicDigits()}",
+                                    text = "${entry.ayah.surahName} • ص ${entry.ayah.page.toArabicDigits()}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (entry.isCurrent) {
@@ -185,18 +185,28 @@ fun MutashabihatSheetContent(
                                         MaterialTheme.colorScheme.primary
                                     }
                                 )
-                                if (entry.isCurrent) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-                                    ) {
-                                        Text(
-                                            text = "موضعك الحالي",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TasmeeCleanAyahMedallion(
+                                        ayahNumber = entry.ayah.numberInSurah,
+                                        borderColor = if (entry.isCurrent) MaterialTheme.colorScheme.error else extendedColors.goldAccent,
+                                        textColor = if (entry.isCurrent) MaterialTheme.colorScheme.error else extendedColors.mushafFrame
+                                    )
+                                    if (entry.isCurrent) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "موضعك الحالي",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

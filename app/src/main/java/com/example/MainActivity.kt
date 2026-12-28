@@ -394,6 +394,8 @@ fun AlDanafAppRoot(
 
                     composable(AppRoutes.TASMEE) {
                         TasmeeScreen(
+                            mushafCacheManager = viewModel.mushafCacheManager,
+                            quranFontWeight = settings.quranFontWeight,
                             onOpenQuranPage = { targetPage ->
                                 quranTargetPage = targetPage.coerceIn(1, 604)
                                 navController.navigate(AppRoutes.QURAN) {

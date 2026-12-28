@@ -245,13 +245,15 @@ class TasmeeAudioRecorder {
             val tempBuf = ByteArray(opened.readChunkBytes)
             val speechStream = ByteArrayOutputStream(SAMPLE_RATE * BYTES_PER_SAMPLE * 4)
             val fallbackStream = ByteArrayOutputStream(SAMPLE_RATE * BYTES_PER_SAMPLE * 4)
+            val preRollFrames = ArrayDeque<ByteArray>(4)
+            val maxPreRollFrames = 3 // ~300ms pre-roll to preserve leading ف / و / ق consonants
 
             var hasSpeech = false
-            var anyChunkSent = false
             var lastSpeechFlag = false
             var speechMs = 0L
             var silenceMs = 0L
             var chunkMs = 0L
+            var fallbackMs = 0L
             var totalRecordedMs = 0L
             var flatSignalMs = 0L
             var flatAlertSent = false
@@ -289,12 +291,14 @@ class TasmeeAudioRecorder {
                         onElapsedChanged(elapsedSec)
                     }
 
-                    // Keep a bounded rolling buffer of the raw recording in case the user speaks softly and taps Stop
+                    // Keep a bounded rolling buffer of un-sent audio in case the user speaks softly and taps Stop
                     if (fallbackStream.size() + pcm16k.size <= FALLBACK_MAX_BYTES) {
                         fallbackStream.write(pcm16k)
+                        fallbackMs += sliceMs
                     } else if (!hasSpeech) {
                         fallbackStream.reset()
                         fallbackStream.write(pcm16k)
+                        fallbackMs = sliceMs
                     }
 
                     val allZero = isCompletelyZero(pcm16k, pcm16k.size)
@@ -337,6 +341,12 @@ class TasmeeAudioRecorder {
                             speechMs = 0L
                             silenceMs = 0L
                             chunkMs = 0L
+                            // Prepend pre-roll audio so initial consonants are never clipped
+                            while (preRollFrames.isNotEmpty()) {
+                                val frame = preRollFrames.removeFirst()
+                                speechStream.write(frame)
+                                chunkMs += (frame.size * 1000L) / (SAMPLE_RATE * BYTES_PER_SAMPLE)
+                            }
                         }
                         speechStream.write(pcm16k)
                         speechMs += sliceMs
@@ -346,6 +356,11 @@ class TasmeeAudioRecorder {
                         speechStream.write(pcm16k)
                         silenceMs += sliceMs
                         chunkMs += sliceMs
+                    } else {
+                        if (preRollFrames.size >= maxPreRollFrames) {
+                            preRollFrames.removeFirst()
+                        }
+                        preRollFrames.addLast(pcm16k.copyOf())
                     }
 
                     val shouldFlush = hasSpeech && speechMs >= MIN_SPEECH_MS && (
@@ -355,11 +370,12 @@ class TasmeeAudioRecorder {
                         val pcm = speechStream.toByteArray()
                         speechStream.reset()
                         fallbackStream.reset()
+                        preRollFrames.clear()
+                        fallbackMs = 0L
                         hasSpeech = false
                         speechMs = 0L
                         silenceMs = 0L
                         chunkMs = 0L
-                        anyChunkSent = true
                         onSpeechChunkReady(encodePcm16ToWav(pcm), false)
                     }
                 }
@@ -370,7 +386,7 @@ class TasmeeAudioRecorder {
                 if (shouldEmitFinal) {
                     val finalPcm = when {
                         hasSpeech && speechMs >= 250L && speechStream.size() >= 6_400 -> speechStream.toByteArray()
-                        !anyChunkSent && totalRecordedMs >= 450L && fallbackStream.size() >= 6_400 && !flatAlertSent -> fallbackStream.toByteArray()
+                        fallbackMs >= 450L && fallbackStream.size() >= 6_400 && !flatAlertSent -> fallbackStream.toByteArray()
                         else -> ByteArray(0)
                     }
                     if (finalPcm.isNotEmpty()) {

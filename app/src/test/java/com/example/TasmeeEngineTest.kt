@@ -137,4 +137,52 @@ class TasmeeEngineTest {
         val same = TasmeeAudioRecorder.downsamplePcm16Mono(pcm16k, srcSampleRate = 16_000, dstSampleRate = 16_000)
         assertEquals(pcm16k.size, same.size)
     }
+
+    @Test
+    fun wordsMatch_handlesMuqattaatAndMultiOmittedDaggerAlefsAndUthmaniForms() {
+        assertTrue(TasmeeEngine.wordsMatch("أولئك", "أُو۟لَٰٓئِكَ"))
+        assertTrue(TasmeeEngine.wordsMatch("هؤلاء", "هَٰؤُلَآءِ"))
+        assertTrue(TasmeeEngine.wordsMatch("السماوات", "ٱلسَّمَٰوَٰتِ"))
+        assertTrue(TasmeeEngine.wordsMatch("الصلاة", "ٱلصَّلَوٰةَ"))
+        assertTrue(TasmeeEngine.wordsMatch("المتقين", "لِّلْمُتَّقِينَ").not())
+        assertTrue(TasmeeEngine.wordsMatch("يؤمنون", "يُؤْمِنُونَ"))
+        assertTrue(TasmeeEngine.wordsMatch("وبالآخرة", "وَبِٱلْءَاخِرَةِ"))
+
+        // Muqatta'at opening Al-Baqarah 2:1 ("ألف لام ميم" -> "الٓمٓ")
+        val baqarahStart = listOf(ayah(2, "سُورَةُ البَقَرَةِ", 1, "الٓمٓ", 2))
+        val words = TasmeeEngine.tokenizeAyahs(baqarahStart)
+        val result = TasmeeEngine.processTranscriptChunk(
+            words = words,
+            startWordIndex = 0,
+            spokenTranscript = "ألف لام ميم",
+            allAyahs = baqarahStart
+        )
+        assertEquals(null, result.mistake)
+        assertTrue(result.completed)
+    }
+
+    @Test
+    fun processTranscriptChunk_skipsMultiWordOverlapFromWhisperChunks() {
+        val fatiha2 = listOf(ayah(1, "سُورَةُ ٱلْفَاتِحَةِ", 2, "ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ", 1))
+        val words = TasmeeEngine.tokenizeAyahs(fatiha2)
+
+        val chunk1 = TasmeeEngine.processTranscriptChunk(
+            words = words,
+            startWordIndex = 0,
+            spokenTranscript = "الحمد لله رب",
+            allAyahs = fatiha2
+        )
+        assertEquals(3, chunk1.nextWordIndex)
+        assertEquals(null, chunk1.mistake)
+
+        // Chunk 2 repeats the previous 2 words ("لله رب") before finishing ("العالمين")
+        val chunk2 = TasmeeEngine.processTranscriptChunk(
+            words = chunk1.updatedWords,
+            startWordIndex = chunk1.nextWordIndex,
+            spokenTranscript = "لله رب العالمين",
+            allAyahs = fatiha2
+        )
+        assertEquals(null, chunk2.mistake)
+        assertTrue(chunk2.completed)
+    }
 }
