@@ -45,6 +45,8 @@ workRuntimeKtx = "2.10.0"
 media3 = "1.5.1"
 whisperAndroid = "1.0.0"
 tilawaAndroid = "3.0.0"
+zstdJni = "1.6.0-3"
+commonsCompress = "1.28.0"
 
 
 [libraries]
@@ -107,6 +109,8 @@ androidx-media3-common = { group = "androidx.media3", name = "media3-common", ve
 androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
 whisper-android = { group = "dev.ffmpegkit-maintained", name = "whisper-android", version.ref = "whisperAndroid" }
 tilawa-android = { group = "dev.tilawa", name = "tilawa-android", version.ref = "tilawaAndroid" }
+zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 
 
 [plugins]

@@ -428,10 +428,16 @@ fun AlDanafAppRoot(
 
                 val availableUpdate = appUpdateState as? AppUpdateState.Available
                 if (showUpdateDialog && availableUpdate != null) {
+                    val smartUpdateStage by viewModel.smartUpdateStage.collectAsStateWithLifecycle()
                     AppUpdateDialog(
                         updateInfo = availableUpdate.info,
                         currentVersionName = availableUpdate.currentVersionName,
-                        onDownloadClick = { viewModel.openUpdateDownloadUrl() },
+                        smartStage = smartUpdateStage,
+                        onDownloadClick = { viewModel.startSmartAppUpdate(forceFullApk = false) },
+                        onFullApkFallbackClick = { viewModel.startSmartAppUpdate(forceFullApk = true) },
+                        onInstallClick = { viewModel.installPreparedUpdate() },
+                        onOpenBrowserClick = { viewModel.openUpdateDownloadUrl() },
+                        onCancelDownloadClick = { viewModel.cancelOrResetSmartUpdate() },
                         onLaterClick = { viewModel.dismissUpdateDialog(rememberForVersion = true) }
                     )
                 }

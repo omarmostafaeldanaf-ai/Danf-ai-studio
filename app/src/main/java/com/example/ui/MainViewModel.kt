@@ -86,6 +86,9 @@ import com.example.radio.RadioController
 import com.example.radio.RadioPlaybackService
 import com.example.radio.RadioPlayerState
 import com.example.update.AppUpdateCheckWorker
+import com.example.update.ContentSyncWorker
+import com.example.update.SmartAppUpdateManager
+import com.example.update.SmartUpdateStage
 import com.example.widget.PrayerWidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -170,9 +173,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val locationTracker = LocationTracker(application)
     private val qiblaSensorManager = QiblaSensorManager(application)
     private val appUpdateChecker = AppUpdateChecker(application)
+    private val smartAppUpdateManager = SmartAppUpdateManager(application)
 
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
+
+    val smartUpdateStage: StateFlow<SmartUpdateStage> = smartAppUpdateManager.stage
+    private var smartUpdateJob: Job? = null
 
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
@@ -404,6 +411,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         AppUpdateCheckWorker.schedule(getApplication())
+        viewModelScope.launch(Dispatchers.IO) {
+            smartAppUpdateManager.cleanupOldUpdateFiles()
+        }
         viewModelScope.launch {
             delay(800L)
             checkForAppUpdates(manual = false)
@@ -432,6 +442,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         info = info,
                         currentVersionName = installedVersionName
                     )
+                    if (info.contentManifestUrl.isNotBlank()) {
+                        ContentSyncWorker.enqueue(getApplication(), info.contentManifestUrl)
+                    }
                     val shouldShow = manual || info.forceUpdate || !appUpdateChecker.isVersionDismissed(info.versionCode)
                     if (shouldShow) {
                         _showUpdateDialog.value = true
@@ -473,6 +486,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openUpdateDownloadUrl() {
         val current = _appUpdateState.value as? AppUpdateState.Available ?: return
         appUpdateChecker.openDownloadUrl(current.info.preferredUrl)
+    }
+
+    fun startSmartAppUpdate(forceFullApk: Boolean = false) {
+        val current = _appUpdateState.value as? AppUpdateState.Available ?: return
+        val plan = current.info.updatePlan
+        if (plan == null) {
+            openUpdateDownloadUrl()
+            return
+        }
+        if (smartUpdateJob?.isActive == true) return
+        smartUpdateJob = viewModelScope.launch {
+            val result = smartAppUpdateManager.downloadAndPrepareUpdate(
+                plan = plan,
+                forceFullApk = forceFullApk
+            )
+            if (result is SmartUpdateStage.ReadyToInstall) {
+                smartAppUpdateManager.launchInstall(result.apkFile)
+            }
+        }
+    }
+
+    fun installPreparedUpdate() {
+        val stageNow = smartUpdateStage.value
+        when (stageNow) {
+            is SmartUpdateStage.ReadyToInstall -> smartAppUpdateManager.launchInstall(stageNow.apkFile)
+            is SmartUpdateStage.NeedsInstallPermission -> {
+                if (smartAppUpdateManager.canRequestPackageInstalls()) {
+                    smartAppUpdateManager.launchInstall(stageNow.apkFile)
+                } else {
+                    smartAppUpdateManager.buildManageUnknownSourcesIntent()?.let {
+                        runCatching { getApplication<Application>().startActivity(it) }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun cancelOrResetSmartUpdate() {
+        smartUpdateJob?.cancel()
+        smartUpdateJob = null
+        smartAppUpdateManager.resetState()
     }
 
     fun startMushafFontsDownload() {

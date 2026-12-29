@@ -12,6 +12,9 @@ import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import com.example.update.UpdateManifest
+import com.example.update.UpdateManifestParser
+import com.example.update.UpdatePlan
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -23,13 +26,32 @@ data class AppUpdateInfo(
     val releaseNotes: String,
     val forceUpdate: Boolean,
     val updatedAt: String,
-    val sha256: String = ""
+    val sha256: String = "",
+    val contentManifestUrl: String = "",
+    val manifest: UpdateManifest? = null,
+    val updatePlan: UpdatePlan? = null
 ) {
     /**
      * Prefers direct APK URL when valid, otherwise falls back to the website download page.
      */
     val preferredUrl: String
         get() = apkUrl.takeIf { isSafeHttpUrl(it) } ?: downloadUrl
+
+    val isDifferentialPatch: Boolean
+        get() = updatePlan is UpdatePlan.PatchUpdate
+
+    val expectedDownloadBytes: Long
+        get() = when (val p = updatePlan) {
+            is UpdatePlan.PatchUpdate -> p.patch.sizeBytes
+            is UpdatePlan.FullApkUpdate -> p.sizeBytes
+            else -> manifest?.fullApkSizeBytes ?: 0L
+        }
+
+    val fullApkSizeBytes: Long
+        get() = manifest?.fullApkSizeBytes ?: 0L
+
+    val estimatedSavedBytes: Long
+        get() = (updatePlan as? UpdatePlan.PatchUpdate)?.estimatedBytesSaved ?: 0L
 }
 
 sealed interface AppUpdateState {
@@ -152,17 +174,22 @@ class AppUpdateChecker(private val context: Context) {
                         return@use UpdateCheckResult.Failed("تعذر التحقق من التحديثات حالياً (${response.code})")
                     }
                     val body = response.body?.string().orEmpty()
-                    val parsed = parseUpdateJson(body)
+                    val manifest = UpdateManifestParser.parse(body)
                         ?: return@use UpdateCheckResult.Failed("تعذر قراءة بيانات التحديث")
 
-                    if (parsed.packageName.isNotBlank() && parsed.packageName != expectedPackageName) {
+                    if (manifest.packageName.isNotBlank() && manifest.packageName != expectedPackageName) {
                         return@use UpdateCheckResult.UpToDate
                     }
 
                     prefs.edit().putLong(KEY_LAST_CHECK_AT_MS, System.currentTimeMillis()).apply()
 
-                    if (parsed.versionCode > currentVersionCode && isSafeHttpUrl(parsed.preferredUrl)) {
-                        UpdateCheckResult.UpdateAvailable(parsed)
+                    val plan = UpdateManifestParser.selectBestPlan(
+                        manifest = manifest,
+                        installedVersionCode = currentVersionCode,
+                        expectedPackageName = expectedPackageName
+                    )
+                    if (plan !is UpdatePlan.UpToDate) {
+                        UpdateCheckResult.UpdateAvailable(fromManifest(manifest, plan))
                     } else {
                         UpdateCheckResult.UpToDate
                     }
@@ -210,30 +237,25 @@ class AppUpdateChecker(private val context: Context) {
         private const val KEY_NOTIFIED_VERSION_CODE = "notified_version_code"
         private const val AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
 
+        internal fun fromManifest(manifest: UpdateManifest, plan: UpdatePlan? = null): AppUpdateInfo =
+            AppUpdateInfo(
+                packageName = manifest.packageName,
+                versionCode = manifest.versionCode,
+                versionName = manifest.versionName,
+                downloadUrl = manifest.downloadUrl,
+                apkUrl = manifest.fullApkUrl,
+                releaseNotes = manifest.releaseNotes,
+                forceUpdate = manifest.forceUpdate,
+                updatedAt = manifest.updatedAt,
+                sha256 = manifest.fullApkSha256,
+                contentManifestUrl = manifest.contentManifestUrl,
+                manifest = manifest,
+                updatePlan = plan
+            )
+
         internal fun parseUpdateJson(rawJson: String): AppUpdateInfo? {
-            val trimmed = rawJson.trim().removePrefix("\uFEFF")
-            if (!trimmed.startsWith("{")) return null
-            return runCatching {
-                val obj = JSONObject(trimmed)
-                val versionCode = obj.optInt("versionCode", -1)
-                if (versionCode < 0) return@runCatching null
-                val versionName = obj.optString("versionName", "").trim()
-                if (versionName.isBlank()) return@runCatching null
-                val downloadUrl = obj.optString("downloadUrl", "").trim()
-                val apkUrl = obj.optString("apkUrl", "").trim()
-                if (!isSafeHttpUrl(downloadUrl) && !isSafeHttpUrl(apkUrl)) return@runCatching null
-                AppUpdateInfo(
-                    packageName = obj.optString("packageName", "").trim(),
-                    versionCode = versionCode,
-                    versionName = versionName,
-                    downloadUrl = if (isSafeHttpUrl(downloadUrl)) downloadUrl else "",
-                    apkUrl = if (isSafeHttpUrl(apkUrl)) apkUrl else "",
-                    releaseNotes = obj.optString("releaseNotes", "").trim(),
-                    forceUpdate = obj.optBoolean("forceUpdate", false),
-                    updatedAt = obj.optString("updatedAt", "").trim(),
-                    sha256 = obj.optString("sha256", "").trim()
-                )
-            }.getOrNull()
+            val manifest = UpdateManifestParser.parse(rawJson) ?: return null
+            return fromManifest(manifest, null)
         }
     }
 }

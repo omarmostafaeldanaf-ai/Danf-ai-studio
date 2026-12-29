@@ -63,7 +63,8 @@ jobs:
           if [ -n "$SDKMANAGER" ]; then
             echo "Using sdkmanager: $SDKMANAGER"
             (yes || true) | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" >/dev/null 2>&1 || \
+            "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-37.0" >/dev/null 2>&1 || \
+              "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" >/dev/null 2>&1 || \
               "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" "platforms;android-36" >/dev/null 2>&1 || true
           else
             echo "sdkmanager not found under $SDK_ROOT; relying on preinstalled SDK."
@@ -433,16 +434,17 @@ jobs:
             echo "Verifying APK signature with apksigner..."
             SIGN_INFO="$("$APKSIGNER" verify --print-certs dist/AlDanaf-release.apk)"
             echo "$SIGN_INFO"
+            CERT_SHA256="$(printf '%s\n' "$SIGN_INFO" | awk -F': ' '/certificate SHA-256 digest/{print tolower($2); exit}' | tr -d '[:space:]')"
 
             BADGING="$("$AAPT2" dump badging dist/AlDanaf-release.apk | head -n 1)"
             echo "APK badging: ${BADGING}"
             APK_SHA256="$(sha256sum dist/AlDanaf-release.apk | awk '{print $1}')"
             COMMIT_NOTES="$(git log -1 --pretty=%s 2>/dev/null | head -c 240 || echo 'تحديث جديد للتطبيق')"
 
-            APK_META="$(python3 - "$BADGING" "$LATEST_GH_CODE" "$RELEASE_TAG" "$GITHUB_REPO_ENV" "$APK_SHA256" "$COMMIT_NOTES" "$USED_REAL_KEYSTORE" <<'PY'
-          import datetime, json, re, sys
+            APK_META="$(python3 - "$BADGING" "$LATEST_GH_CODE" "$USED_REAL_KEYSTORE" <<'PY'
+          import re, sys
 
-          badging, latest_gh_code_s, release_tag, repo, apk_sha256, notes, used_real = sys.argv[1:8]
+          badging, latest_gh_code_s, used_real = sys.argv[1:4]
           m_pkg = re.search(r"name='([^']+)'", badging)
           m_code = re.search(r"versionCode='(\d+)'", badging)
           m_name = re.search(r"versionName='([^']+)'", badging)
@@ -459,33 +461,38 @@ jobs:
               print(f"ERROR: Safety gate failed! Built APK versionCode={code} is not greater than latest published={latest_gh_code}.", file=sys.stderr)
               raise SystemExit(1)
 
-          apk_url = f"https://github.com/{repo}/releases/download/{release_tag}/AlDanaf-release.apk" if repo else ""
-          payload = {
-              "packageName": pkg,
-              "versionCode": code,
-              "versionName": name,
-              "downloadUrl": "https://eldanfapps.ai.studio/#app/com-eldanf-app-l77x",
-              "apkUrl": apk_url,
-              "sha256": apk_sha256,
-              "releaseNotes": notes.strip() or f"إصدار جديد {name}",
-              "forceUpdate": False,
-              "updatedAt": datetime.date.today().isoformat()
-          }
-          with open("dist/version.json", "w", encoding="utf-8") as f:
-              json.dump(payload, f, ensure_ascii=False, indent=2)
-              f.write("\n")
-
-          print(f"Generated dist/version.json: code={code}, name={name}, sha256={apk_sha256[:12]}...", file=sys.stderr)
-          print(f"{pkg}|{code}|{name}|{apk_sha256}")
+          print(f"{pkg}|{code}|{name}")
           PY
           )"
+            APK_PKG="$(printf '%s' "$APK_META" | cut -d'|' -f1)"
             APK_CODE="$(printf '%s' "$APK_META" | cut -d'|' -f2)"
             APK_NAME="$(printf '%s' "$APK_META" | cut -d'|' -f3)"
-            APK_SHA="$(printf '%s' "$APK_META" | cut -d'|' -f4)"
+
+            echo "Installing bsdiff & zstandard for differential patch generation..."
+            sudo apt-get update -qq >/dev/null 2>&1 && sudo apt-get install -y -qq bsdiff >/dev/null 2>&1 || true
+            python3 -m pip install -q zstandard >/dev/null 2>&1 || true
+
+            echo "Generating differential patches & v2 version.json manifest..."
+            GH_TOKEN="$GH_TOKEN" python3 scripts/generate_differential_release.py \
+              --new-apk dist/AlDanaf-release.apk \
+              --out-dir dist \
+              --package-name "$APK_PKG" \
+              --version-code "$APK_CODE" \
+              --version-name "$APK_NAME" \
+              --release-tag "$RELEASE_TAG" \
+              --repo "$GITHUB_REPO_ENV" \
+              --release-notes "$COMMIT_NOTES" \
+              --signing-cert-sha256 "$CERT_SHA256" \
+              --max-previous-releases 3
+
+            PATCH_COUNT="$(find dist -maxdepth 1 \( -name 'patch-*.bsdz' -o -name 'patch-*.bsdiff' \) | wc -l | tr -d ' ')"
+            echo "Generated ${PATCH_COUNT} verified differential patch(es)."
 
             echo "apk_version_code=${APK_CODE}" >> "$GITHUB_OUTPUT"
             echo "apk_version_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-            echo "apk_sha256=${APK_SHA}" >> "$GITHUB_OUTPUT"
+            echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "patch_count=${PATCH_COUNT}" >> "$GITHUB_OUTPUT"
             echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
             if [ "$USED_REAL_KEYSTORE" = "true" ]; then
               echo "publish_release=true" >> "$GITHUB_OUTPUT"
@@ -504,7 +511,7 @@ jobs:
           path: dist/AlDanaf-debug.apk
           retention-days: 30
 
-      - name: Upload Release APK & version.json artifacts
+      - name: Upload Release APK, patches & version.json artifacts
         if: ${{ hashFiles('dist/AlDanaf-release.apk') != '' }}
         uses: actions/upload-artifact@v4
         with:
@@ -512,9 +519,11 @@ jobs:
           path: |
             dist/AlDanaf-release.apk
             dist/version.json
+            dist/patch-*.bsdz
+            dist/patch-*.bsdiff
           retention-days: 30
 
-      - name: Publish GitHub Release (APK + verified version.json)
+      - name: Publish GitHub Release (APK + differential patches + verified version.json)
         if: ${{ steps.build_release.outputs.publish_release == 'true' && hashFiles('dist/AlDanaf-release.apk') != '' && hashFiles('dist/version.json') != '' }}
         uses: softprops/action-gh-release@v2
         with:
@@ -523,6 +532,8 @@ jobs:
           files: |
             dist/AlDanaf-release.apk
             dist/version.json
+            dist/patch-*.bsdz
+            dist/patch-*.bsdiff
           make_latest: "true"
           generate_release_notes: true
 
@@ -542,14 +553,11 @@ jobs:
               echo "- ✅ **Release APK**: \`AlDanaf-release.apk\`"
               echo "- 🏷️ **الإصدار الفعلي داخل الـ APK**: \`${{ steps.build_release.outputs.apk_version_name }}\` (build \`${{ steps.build_release.outputs.apk_version_code }}\`)"
               echo "- 🔒 **SHA-256**: \`${{ steps.build_release.outputs.apk_sha256 }}\`"
+              echo "- 🧩 **التحديثات التفاضلية (Patches)**: \`${{ steps.build_release.outputs.patch_count }}\` ملف باتش محقق"
             fi
-            if [ "${{ steps.whisper_secret.outputs.configured }}" = "true" ]; then
-              echo "- 🎙️ **التسميع الأونلاين (Whisper)**: ✅ تم تضمين \`WHISPER_API_KEY\` من GitHub Secrets"
-            else
-              echo "- 🎙️ **التسميع الأونلاين (Whisper)**: ⚠️ مفتاح \`WHISPER_API_KEY\` غير مضبوط في GitHub Secrets"
-            fi
+            echo "- 🎙️ **التسميع الذكي**: يعمل الآن أوفلاين عبر **Tilawa v6 Lite** (بدون حاجة لمفاتيح API)."
             if [ "${{ steps.build_release.outputs.publish_release }}" = "true" ]; then
-              echo "- 🚀 **GitHub Release**: تم نشر \`${{ steps.build_release.outputs.release_tag }}\` مع ملف \`version.json\` تلقائياً."
+              echo "- 🚀 **GitHub Release**: تم نشر \`${{ steps.build_release.outputs.release_tag }}\` مع ملف \`version.json\` والباتشات تلقائياً."
             elif [ -f dist/AlDanaf-release.apk ]; then
               echo "- ⚠️ **لم يتم النشر التلقائي**: مفتاح التوقيع الرسمي غير مضبوط في Secrets."
             fi

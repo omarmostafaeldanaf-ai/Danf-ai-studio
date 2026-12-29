@@ -8,9 +8,11 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val zstdHostJar by configurations.creating
+
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk { version = release(37) }
 
   defaultConfig {
     applicationId = "com.aistudio.aldanaf.qrmpzk"
@@ -66,7 +68,14 @@ android {
   androidResources {
     noCompress += listOf("zip")
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        testTask.classpath = configurations.getByName("zstdHostJar") + testTask.classpath
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -116,12 +125,25 @@ dependencies {
   // Replaced by Tilawa v6 offline Quran recitation engine (dev.tilawa:tilawa-android:3.0.0)
   // implementation(libs.whisper.android)
   implementation(libs.tilawa.android)
+  implementation(libs.commons.compress)
+  implementation(libs.zstd.jni) {
+    artifact {
+      type = "aar"
+    }
+  }
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.zstd.jni)
+  zstdHostJar(libs.zstd.jni) {
+    isTransitive = false
+    artifact {
+      type = "jar"
+    }
+  }
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
