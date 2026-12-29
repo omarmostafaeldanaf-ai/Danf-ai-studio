@@ -1,5 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,10 +21,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +55,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +66,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -58,9 +74,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object AppRoutes {
@@ -173,58 +191,157 @@ fun AlDanafFloatingBottomBar(
                 .widthIn(max = 580.dp)
                 .testTag("floating_bottom_bar")
         ) {
-            Row(
+            val selectedIndex = APP_BOTTOM_DESTINATIONS.indexOfFirst { it.route == currentRoute }
+            val hasSelection = selectedIndex >= 0
+            var lastSelectedIndex by remember { mutableIntStateOf(selectedIndex.coerceAtLeast(0)) }
+            if (hasSelection && lastSelectedIndex != selectedIndex) {
+                lastSelectedIndex = selectedIndex
+            }
+
+            val itemCount = APP_BOTTOM_DESTINATIONS.size
+            val selectedWeight = 1.55f
+            val unselectedWeight = 0.88f
+            val selectedTotalWeight = selectedWeight + (itemCount - 1) * unselectedWeight
+            val activePillIndex = if (hasSelection) selectedIndex else lastSelectedIndex
+
+            val navSpring = remember {
+                spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+            }
+            val itemWeights = APP_BOTTOM_DESTINATIONS.mapIndexed { index, _ ->
+                val targetWeight = when {
+                    !hasSelection -> 1f
+                    index == selectedIndex -> selectedWeight
+                    else -> unselectedWeight
+                }
+                animateFloatAsState(
+                    targetValue = targetWeight,
+                    animationSpec = navSpring,
+                    label = "nav_item_weight_$index"
+                ).value
+            }
+
+            val pillStartFraction by animateFloatAsState(
+                targetValue = (activePillIndex * unselectedWeight) / selectedTotalWeight,
+                animationSpec = navSpring,
+                label = "nav_pill_start"
+            )
+            val pillWidthFraction by animateFloatAsState(
+                targetValue = selectedWeight / selectedTotalWeight,
+                animationSpec = navSpring,
+                label = "nav_pill_width"
+            )
+            val pillAlpha by animateFloatAsState(
+                targetValue = if (hasSelection) 1f else 0f,
+                animationSpec = tween(durationMillis = 180),
+                label = "nav_pill_alpha"
+            )
+
+            val barHorizontalPadding = if (isCompactWidth) 5.dp else 8.dp
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isCompactWidth) 5.dp else 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = barHorizontalPadding, vertical = 6.dp)
             ) {
-                APP_BOTTOM_DESTINATIONS.forEach { dest ->
-                    val isSelected = currentRoute == dest.route
-                    val containerColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    }
-                    val contentColor = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                val innerBarWidth = maxWidth
+                val innerBarWidthPx = with(density) { innerBarWidth.toPx() }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(if (isSelected) 1.55f else 0.88f)
-                            .minimumInteractiveComponentSize()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(containerColor)
-                            .clickable { onNavigate(dest.route) }
-                            .testTag(dest.testTag),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = if (isCompactWidth) 4.dp else 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isSelected) dest.selectedIcon else dest.unselectedIcon,
-                                contentDescription = dest.label,
-                                tint = contentColor,
-                                modifier = Modifier.size(if (isCompactWidth) 19.dp else 20.dp)
-                            )
-                            if (isSelected) {
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = dest.label,
-                                    color = contentColor,
-                                    fontSize = clampedLabelSp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                // Sliding active pill indicator behind tabs (RTL-aware via Modifier.offset)
+                Box(modifier = Modifier.matchParentSize()) {
+                    if (pillAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(innerBarWidth * pillWidthFraction)
+                                .offset {
+                                    IntOffset(
+                                        x = (innerBarWidthPx * pillStartFraction).roundToInt(),
+                                        y = 0
+                                    )
+                                }
+                                .graphicsLayer { alpha = pillAlpha }
+                                .background(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = RoundedCornerShape(50)
                                 )
+                                .testTag("floating_bottom_bar_indicator")
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    APP_BOTTOM_DESTINATIONS.forEachIndexed { index, dest ->
+                        val isSelected = currentRoute == dest.route
+                        val contentColor by animateColorAsState(
+                            targetValue = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = tween(durationMillis = 200),
+                            label = "nav_content_color_$index"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.08f else 1f,
+                            animationSpec = spring(dampingRatio = 0.65f, stiffness = 460f),
+                            label = "nav_icon_scale_$index"
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(itemWeights[index])
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onNavigate(dest.route) }
+                                .testTag(dest.testTag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = if (isCompactWidth) 4.dp else 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = dest.label,
+                                    tint = contentColor,
+                                    modifier = Modifier
+                                        .size(if (isCompactWidth) 19.dp else 20.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
+                                )
+                                AnimatedVisibility(
+                                    visible = isSelected,
+                                    enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
+                                        expandHorizontally(
+                                            expandFrom = Alignment.Start,
+                                            animationSpec = tween(durationMillis = 200)
+                                        ),
+                                    exit = fadeOut(animationSpec = tween(durationMillis = 100)) +
+                                        shrinkHorizontally(
+                                            shrinkTowards = Alignment.Start,
+                                            animationSpec = tween(durationMillis = 150)
+                                        )
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = dest.label,
+                                            color = contentColor,
+                                            fontSize = clampedLabelSp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

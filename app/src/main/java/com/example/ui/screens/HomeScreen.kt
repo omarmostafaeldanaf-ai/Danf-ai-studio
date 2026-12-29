@@ -118,8 +118,7 @@ private data class HomeQuickDockItem(
     val title: String,
     val icon: ImageVector,
     val route: String,
-    val tag: String,
-    val isHighlighted: Boolean = false
+    val tag: String
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -550,8 +549,8 @@ fun HomeScreen(
         // 3. 9-Pillar Quick Islamic Portal Grid (3 x 3)
         val quickDock = remember {
             listOf(
-                HomeQuickDockItem("المصحف", Icons.Default.MenuBook, AppRoutes.QURAN, "dock_quran", true),
-                HomeQuickDockItem("التسميع", Icons.Default.Mic, AppRoutes.TASMEE, "dock_tasmee", true),
+                HomeQuickDockItem("المصحف", Icons.Default.MenuBook, AppRoutes.QURAN, "dock_quran"),
+                HomeQuickDockItem("التسميع", Icons.Default.Mic, AppRoutes.TASMEE, "dock_tasmee"),
                 HomeQuickDockItem("الختمة", Icons.Default.TrackChanges, AppRoutes.KHATMAH, "dock_khatmah"),
                 HomeQuickDockItem("الأحاديث", Icons.Default.LibraryBooks, AppRoutes.HADITH, "dock_hadith"),
                 HomeQuickDockItem("الأذكار", Icons.Default.AutoAwesome, AppRoutes.ADHKAR, "dock_adhkar"),
@@ -585,16 +584,7 @@ fun HomeScreen(
                         rowItems.forEach { item ->
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (item.isHighlighted) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
-                                },
-                                border = if (item.isHighlighted) {
-                                    BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                                } else {
-                                    null
-                                },
+                                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 68.dp)
@@ -609,22 +599,14 @@ fun HomeScreen(
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (item.isHighlighted) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                        },
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = item.icon,
                                                 contentDescription = item.title,
-                                                tint = if (item.isHighlighted) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                },
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
@@ -634,7 +616,7 @@ fun HomeScreen(
                                         text = item.title,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontSize = 11.5.sp,
-                                        fontWeight = if (item.isHighlighted) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         textAlign = TextAlign.Center,
