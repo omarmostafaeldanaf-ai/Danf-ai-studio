@@ -221,7 +221,7 @@ class AppUpdateChecker(private val context: Context) {
 
     companion object {
         const val GITHUB_VERSION_JSON_URL =
-            "https://github.com/omarmostafaeldanaf-ai/danf5/releases/latest/download/version.json"
+            "https://github.com/omarmostafaeldanaf-ai/Danf-ai-studio/releases/latest/download/version.json"
         const val WEBSITE_VERSION_JSON_URL =
             "https://eldanfapps.ai.studio/apps/com.aistudio.aldanaf.qrmpzk/version.json"
         const val VERSION_JSON_URL = GITHUB_VERSION_JSON_URL

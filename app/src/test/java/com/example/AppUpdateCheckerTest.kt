@@ -86,7 +86,7 @@ class AppUpdateCheckerTest {
               "versionCode": 6,
               "versionName": "1.1.6",
               "downloadUrl": "https://eldanfapps.ai.studio/#app/com-eldanf-app-l77x",
-              "apkUrl": "https://github.com/omarmostafaeldanaf-ai/danf5/releases/download/v1.1.6/AlDanaf-release.apk",
+              "apkUrl": "https://github.com/omarmostafaeldanaf-ai/Danf-ai-studio/releases/download/v1.1.6/AlDanaf-release.apk",
               "sha256": "abc123def456",
               "releaseNotes": "تحديث تلقائي",
               "forceUpdate": false,
@@ -101,7 +101,7 @@ class AppUpdateCheckerTest {
         assertEquals("1.1.6", parsed.versionName)
         assertEquals("abc123def456", parsed.sha256)
         assertEquals(
-            "https://github.com/omarmostafaeldanaf-ai/danf5/releases/download/v1.1.6/AlDanaf-release.apk",
+            "https://github.com/omarmostafaeldanaf-ai/Danf-ai-studio/releases/download/v1.1.6/AlDanaf-release.apk",
             parsed.preferredUrl
         )
         assertEquals(AppUpdateChecker.GITHUB_VERSION_JSON_URL, AppUpdateChecker.DEFAULT_ENDPOINTS.first())
