@@ -236,7 +236,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     isListening = true,
                     isProcessingAudio = true,
                     trackingStatus = TrackingStatus.INITIALIZING_ENGINE,
-                    statusNoteAr = "جارٍ تجهيز محرك Tilawa v6 محلياً...",
+                    statusNoteAr = "جارٍ تجهيز التسميع...",
                     errorMessage = null,
                     isMicSignalFlat = false,
                     isSpeechDetected = false,
@@ -252,7 +252,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             val engine = initResult.getOrNull()
             if (engine == null) {
                 val failMsg = (engineManager.initState.value as? TilawaInitState.Failed)?.messageAr
-                    ?: "تعذّر تهيئة محرك Tilawa v6."
+                    ?: "تعذّر تجهيز التسميع حالياً."
                 _state.update {
                     it.copy(
                         listening = it.listening.copy(

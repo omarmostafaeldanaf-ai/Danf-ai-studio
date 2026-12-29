@@ -5,13 +5,13 @@ import com.example.data.model.Ayah
 enum class TasmeeMode(val id: String, val labelAr: String, val subtitleAr: String) {
     AUTO_BLANK(
         id = "auto_blank",
-        labelAr = "تلقائي (صفحة مصحف فاضية)",
-        subtitleAr = "ابدأ التلاوة في أي موضع وسيتعرف المحرك على السورة والآية تلقائياً"
+        labelAr = "تسميع حر",
+        subtitleAr = "ابدأ القراءة من أي سورة وسنتابعك تلقائياً"
     ),
     RANGE(
         id = "range",
-        labelAr = "محدد (سورة وآيات)",
-        subtitleAr = "اختر السورة ومن آية إلى آية للتسميع المركز"
+        labelAr = "سورة محددة",
+        subtitleAr = "اختر السورة ونطاق الآيات"
     )
 }
 
@@ -217,19 +217,19 @@ data class TilawaAssetSpec(
 val TILAWA_V6_LITE_ASSETS: List<TilawaAssetSpec> = listOf(
     TilawaAssetSpec(
         key = "model",
-        nameAr = "النموذج الصوتي المتدفق (tilawa-v6-lite-int8)",
+        nameAr = "ملف التعرّف الصوتي",
         fileName = "model.onnx",
         expectedBytes = 25_730_001L
     ),
     TilawaAssetSpec(
         key = "verifier",
-        nameAr = "مدقّق الأخطاء المحلي (tilawa-v6-verifier-int8)",
+        nameAr = "مدقّق الأخطاء",
         fileName = "verifier.onnx",
         expectedBytes = 13_692_713L
     ),
     TilawaAssetSpec(
         key = "reference",
-        nameAr = "مرجع رواية حفص (ref-v6-45)",
+        nameAr = "فهرس رواية حفص",
         fileName = "ref-v6-45.json",
         expectedBytes = 2_274_422L
     )

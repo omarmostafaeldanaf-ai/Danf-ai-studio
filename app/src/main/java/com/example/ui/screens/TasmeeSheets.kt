@@ -252,13 +252,13 @@ fun TilawaModelSheetContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "محرّك Tilawa v6 Lite",
+                    text = "ملفات التسميع",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "الحجم الكلي: $TILAWA_V6_LITE_TOTAL_MB_TEXT ميجابايت • تحميل لمرة واحدة",
+                    text = "الحجم: $TILAWA_V6_LITE_TOTAL_MB_TEXT ميجابايت • تُحمّل مرة واحدة فقط",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -290,11 +290,6 @@ fun TilawaModelSheetContent(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = asset.fileName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Surface(
@@ -345,7 +340,7 @@ fun TilawaModelSheetContent(
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "نشط وأوفلاين ($savedMb م.ب)",
+                            text = "جاهز بدون إنترنت ($savedMb م.ب)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -359,7 +354,7 @@ fun TilawaModelSheetContent(
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("مسح الكاش")
+                        Text("حذف الملفات")
                     }
                 }
             }
@@ -376,7 +371,7 @@ fun TilawaModelSheetContent(
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("تشغيل المحرك ($savedMb م.ب)")
+                            Text("تجهيز ($savedMb م.ب)")
                         }
                         OutlinedButton(
                             onClick = onClearCache,
@@ -394,7 +389,7 @@ fun TilawaModelSheetContent(
                     ) {
                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("تحميل وتجهيز النموذج ($TILAWA_V6_LITE_TOTAL_MB_TEXT م.ب)")
+                        Text("تحميل الملفات ($TILAWA_V6_LITE_TOTAL_MB_TEXT م.ب)")
                     }
                 }
             }
@@ -415,29 +410,15 @@ fun TilawaModelSheetContent(
             }
         }
 
-        // License & attribution transparency
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "التراخيص والبيانات",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Text(
-                    text = "• المحرك: dev.tilawa:tilawa-android:3.0.0 (MIT License — yazinsai/tilawa) ويعمل محلياً عبر ONNX Runtime مع إيقاف التتبع (telemetry = false).\n• الرواية المدعومة: حفص عن عاصم فقط (مرجع ref-v6-45).\n• نص العرض: quran_uthmani.json وخطوط مصحف المدينة داخل التطبيق دون أي تعديل.\n• عند التوزيع التجاري راجع تراخيص أوزان النماذج ومصادر البيانات بشكل منفصل على github.com/yazinsai/tilawa.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-            }
-        }
+        Text(
+            text = "تُحفظ الملفات على جهازك فقط ليعمل التسميع بدون إنترنت • رواية حفص عن عاصم",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+        )
     }
 }
 

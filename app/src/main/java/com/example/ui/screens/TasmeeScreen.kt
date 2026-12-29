@@ -224,11 +224,7 @@ fun TasmeeScreen(
                         color = frameColor.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = buildString {
-                                append(if (state.mode == TasmeeMode.RANGE) "محدد" else "تلقائي")
-                                append(" • ")
-                                append("Tilawa v6 أوفلاين")
-                            },
+                            text = if (state.mode == TasmeeMode.RANGE) "تسميع محدد" else "تسميع حر",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -559,7 +555,7 @@ fun TasmeeScreen(
                     ) {
                         val statusText = when {
                             state.listening.trackingStatus == TrackingStatus.INITIALIZING_ENGINE ->
-                                "جارٍ تجهيز محرك Tilawa v6 محلياً..."
+                                "جارٍ تجهيز التسميع..."
                             state.listening.isListening -> {
                                 val elapsed = state.listening.recordingElapsedSec
                                 val mins = elapsed / 60

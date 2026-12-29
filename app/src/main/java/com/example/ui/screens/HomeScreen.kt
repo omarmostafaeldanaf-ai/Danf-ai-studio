@@ -562,82 +562,90 @@ fun HomeScreen(
             )
         }
         val dockColumns = if (isCramped) 2 else 3
-        Column(
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+            tonalElevation = 1.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp)
         ) {
-            quickDock.chunked(dockColumns).forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowItems.forEach { item ->
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (item.isHighlighted) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (item.isHighlighted) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickDock.chunked(dockColumns).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (item.isHighlighted) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
                                 } else {
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                                }
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 84.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onNavigate(item.route) }
-                                .testTag(item.tag)
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp)
+                                    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+                                },
+                                border = if (item.isHighlighted) {
+                                    BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 68.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onNavigate(item.route) }
+                                    .testTag(item.tag)
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (item.isHighlighted) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    },
-                                    modifier = Modifier.size(38.dp)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = item.title,
-                                            tint = if (item.isHighlighted) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            },
-                                            modifier = Modifier.size(19.dp)
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (item.isHighlighted) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = item.icon,
+                                                contentDescription = item.title,
+                                                tint = if (item.isHighlighted) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                },
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
                                     }
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (item.isHighlighted) FontWeight.Bold else FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    textAlign = TextAlign.Center,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         }
-                    }
-                    repeat(dockColumns - rowItems.size) {
-                        Spacer(modifier = Modifier.weight(1f))
+                        repeat(dockColumns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }

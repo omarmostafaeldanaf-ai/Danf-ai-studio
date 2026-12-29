@@ -57,9 +57,9 @@ class TilawaEngineManager(context: Context) {
             val alreadyCached = hasCachedModelAssets()
             _initState.value = TilawaInitState.Loading(
                 stageAr = if (alreadyCached) {
-                    "جارٍ تشغيل محرك Tilawa v6 محلياً..."
+                    "جارٍ تجهيز التسميع..."
                 } else {
-                    "جارٍ تجهيز وتحميل ملفات Tilawa v6 Lite (٤١.٧ م.ب لمرة واحدة)..."
+                    "جارٍ تحميل ملفات التسميع (٤١.٧ م.ب لمرة واحدة)..."
                 },
                 progress = if (alreadyCached) 0.5f else 0f
             )
@@ -127,14 +127,11 @@ class TilawaEngineManager(context: Context) {
                     }
                 val messageAr = when {
                     !hasCachedModelAssets() && isNetwork ->
-                        "يلزم اتصال بالإنترنت لمرة واحدة فقط لتحميل نموذج Tilawa v6 Lite (٤١.٧ م.ب). بعدها يعمل التطبيق أوفلاين بالكامل."
+                        "يلزم اتصال بالإنترنت لمرة واحدة فقط لتحميل ملفات التسميع."
                     t is UnsatisfiedLinkError ->
-                        "تعذّر تشغيل المكتبة الأصلية لمحرك Tilawa على معمارية هذا الجهاز."
-                    else -> {
-                        val detail = t.localizedMessage?.take(120).orEmpty()
-                        if (detail.isNotBlank()) "تعذّر تهيئة محرك Tilawa v6: $detail"
-                        else "تعذّر تهيئة محرك Tilawa v6 محلياً. أعد المحاولة."
-                    }
+                        "التسميع الصوتي غير مدعوم على هذا الجهاز حالياً."
+                    else ->
+                        "تعذّر تجهيز التسميع حالياً. يُرجى إعادة المحاولة."
                 }
                 _initState.value = TilawaInitState.Failed(
                     messageAr = messageAr,
@@ -174,13 +171,13 @@ class TilawaEngineManager(context: Context) {
 
     private fun labelForDownloadKey(key: String): String = when {
         key.contains("verifier", ignoreCase = true) ->
-            "جارٍ تحميل مدقّق الأخطاء المحلي (١٣.٧ م.ب)..."
+            "جارٍ تحميل مدقّق التلاوة..."
         key.contains("ref", ignoreCase = true) ->
-            "جارٍ تحميل مرجع رواية حفص (٢.٣ م.ب)..."
+            "جارٍ تحميل فهرس الآيات..."
         key.contains("model", ignoreCase = true) || key.contains("lite", ignoreCase = true) ->
-            "جارٍ تحميل نموذج التلاوة Tilawa v6 Lite (٢٥.٧ م.ب)..."
+            "جارٍ تحميل ملف التعرّف الصوتي..."
         else ->
-            "جارٍ تجهيز ملفات Tilawa v6 Lite..."
+            "جارٍ تجهيز ملفات التسميع..."
     }
 
     private fun directorySize(dir: File): Long {
