@@ -1,6 +1,7 @@
 package com.example.tasmee
 
 import com.example.data.model.Ayah
+import com.example.data.model.toArabicDigits
 import dev.tilawa.TilawaEvent
 import dev.tilawa.WordRef
 
@@ -24,6 +25,7 @@ data class TrackerUpdate(
     val pronunciationHint: TasmeePronunciationHint? = null,
     val shouldFreezeAndStop: Boolean = false,
     val completed: Boolean = false,
+    val nextPassagePending: Boolean = false,
     val autoLockMatch: AutoLockRequest? = null,
     val surahJumpRef: WordRef? = null
 )
@@ -187,21 +189,76 @@ class TilawaEventTracker(
                     ?: topCandidate?.word
                     ?: event.expected
 
-                // Continuous mode: seamlessly follow the reciter into the next Surah or ayah window.
+                // Ignore stale trailing events from a previous Surah after continuous transition.
+                val firstLoadedWord = mutable.firstOrNull()
+                if (rawAnchorRef != null && firstLoadedWord != null &&
+                    rawAnchorRef.surah < firstLoadedWord.surahId &&
+                    indexOf(rawAnchorRef) == null
+                ) {
+                    return TrackerUpdate(
+                        words = mutable,
+                        currentWordIndex = currentWordIndex,
+                        trackingStatus = TrackingStatus.TRACKING_LOCKED,
+                        statusNoteAr = "جارٍ المتابعة..."
+                    )
+                }
+
+                // Continuous mode: seamlessly follow the reciter ONLY to the immediately next ayah/Surah;
+                // freeze and alert if the reciter skipped unread ayahs or whole Surahs.
                 if (isContinuousAcrossSurahs && rawAnchorRef != null && indexOf(rawAnchorRef) == null) {
                     val lastLoadedWord = mutable.lastOrNull()
-                    val isDifferentSurah = lastLoadedWord != null && rawAnchorRef.surah != lastLoadedWord.surahId
+                    val isDifferentSurah = lastLoadedWord != null && rawAnchorRef.surah > lastLoadedWord.surahId
                     val isAheadInSameSurah = lastLoadedWord != null &&
                         rawAnchorRef.surah == lastLoadedWord.surahId &&
                         rawAnchorRef.ayah > lastLoadedWord.ayahNumber
                     if (isDifferentSurah || isAheadInSameSurah) {
-                        return TrackerUpdate(
-                            words = mutable,
-                            currentWordIndex = currentWordIndex,
-                            trackingStatus = TrackingStatus.TRACKING_LOCKED,
-                            statusNoteAr = "انتقال تلقائي للسورة التالية...",
-                            surahJumpRef = rawAnchorRef
-                        )
+                        val finishedCurrentWindow = maxReachedIndex >= (mutable.lastIndex - 1).coerceAtLeast(0)
+                        val isImmediateNextAyah = lastLoadedWord != null && (
+                            (rawAnchorRef.surah == lastLoadedWord.surahId &&
+                                rawAnchorRef.ayah == lastLoadedWord.ayahNumber + 1) ||
+                                (rawAnchorRef.surah == lastLoadedWord.surahId + 1 &&
+                                    rawAnchorRef.ayah == 1)
+                            )
+                        val jumpConfidence = topCandidate?.confidence?.toFloat() ?: 0.8f
+                        if (finishedCurrentWindow && isImmediateNextAyah) {
+                            return TrackerUpdate(
+                                words = mutable,
+                                currentWordIndex = currentWordIndex,
+                                trackingStatus = TrackingStatus.TRACKING_LOCKED,
+                                statusNoteAr = "انتقال تلقائي للسورة التالية...",
+                                surahJumpRef = rawAnchorRef
+                            )
+                        }
+                        if (jumpConfidence >= sensitivity.minConfidence * 0.85f) {
+                            val skippedIdx = (maxReachedIndex + 1).coerceIn(0, mutable.lastIndex)
+                            val skippedWord = mutable[skippedIdx]
+                            val jumpKey = "skip_out_${skippedWord.surahId}_${skippedWord.ayahNumber}_${rawAnchorRef.surah}_${rawAnchorRef.ayah}"
+                            if (reportedMistakeIds.add(jumpKey)) {
+                                mutable[skippedIdx] = skippedWord.copy(status = TasmeeWordStatus.MISTAKE)
+                                val detail = if (isDifferentSurah) {
+                                    "فوّتّ آيات من ${skippedWord.surahName} — انتقلت إلى سورة أخرى قبل إتمامها"
+                                } else {
+                                    "فوّتّ آيات (توقفت عند آية ${skippedWord.ayahNumber.toArabicDigits()} وانتقلت إلى آية ${rawAnchorRef.ayah.toArabicDigits()})"
+                                }
+                                val mistake = buildMistakeInfo(
+                                    id = jumpKey,
+                                    word = skippedWord,
+                                    errorType = TasmeeErrorType.SKIPPED_PASSAGE,
+                                    errorDetailAr = detail,
+                                    heardWord = "تم تجاوز آيات لم تُتْلَ",
+                                    confidence = jumpConfidence
+                                )
+                                return TrackerUpdate(
+                                    words = mutable,
+                                    currentWordIndex = skippedIdx,
+                                    detectedPage = skippedWord.page,
+                                    trackingStatus = TrackingStatus.PAUSED_ON_MISTAKE,
+                                    statusNoteAr = detail,
+                                    mistake = mistake,
+                                    shouldFreezeAndStop = true
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -267,23 +324,24 @@ class TilawaEventTracker(
                                 reportedMistakeIds.add(jumpKey)
                             ) {
                                 lastSkipAlertAtIndex = fromIdx
+                                val skippedSlice = mutable.subList(skippedIdx, toIdx)
                                 val skippedCount = toIdx - fromIdx - 1
-                                val errType = if (skippedCount >= 3) {
+                                val crossesAyah = skippedSlice.any {
+                                    it.surahId != mutable[toIdx].surahId || it.ayahNumber != mutable[toIdx].ayahNumber
+                                }
+                                val errType = if (crossesAyah || skippedCount >= 3) {
                                     TasmeeErrorType.SKIPPED_PASSAGE
                                 } else {
                                     TasmeeErrorType.WRONG_SEQUENCE
                                 }
                                 mutable[skippedIdx] = skippedWord.copy(status = TasmeeWordStatus.MISTAKE)
                                 val heardWord = mutable.getOrNull(toIdx)?.displayText.orEmpty()
+                                val detail = buildSkippedAyahDetail(skippedSlice, mutable.getOrNull(toIdx))
                                 val mistake = buildMistakeInfo(
                                     id = jumpKey,
                                     word = skippedWord,
                                     errorType = errType,
-                                    errorDetailAr = if (skippedCount >= 3) {
-                                        "تم تجاوز ${skippedCount} كلمات دون تلاوتها"
-                                    } else {
-                                        "الانتقال لكلمة لاحقة قبل إتمام الترتيب الصحيح"
-                                    },
+                                    errorDetailAr = detail,
                                     heardWord = heardWord,
                                     confidence = jumpConfidence
                                 )
@@ -292,11 +350,80 @@ class TilawaEventTracker(
                                     currentWordIndex = skippedIdx,
                                     detectedPage = skippedWord.page,
                                     trackingStatus = TrackingStatus.PAUSED_ON_MISTAKE,
-                                    statusNoteAr = errType.labelAr,
+                                    statusNoteAr = detail,
                                     mistake = mistake,
                                     shouldFreezeAndStop = true
                                 )
                             }
+                        }
+                    }
+                }
+
+                // In Al-Fatiha, the Basmalah IS ayah 1:1. If the very first opening lock lands cleanly
+                // on 1:2:1 with no relocated jump, reveal 1:1 as matched instead of asking for it twice
+                // or falsely flagging a skipped ayah.
+                val isFatihaBasmalahOpeningLock =
+                    relocated == null &&
+                        maxReachedIndex < 0 &&
+                        observedStartIdx != null &&
+                        firstLoadedWord?.let { it.surahId == 1 && it.ayahNumber == 1 } == true &&
+                        mutable.getOrNull(observedStartIdx)?.let {
+                            it.surahId == 1 && it.ayahNumber == 2 && it.wordNumberInAyah == 1
+                        } == true
+                if (isFatihaBasmalahOpeningLock && observedStartIdx != null) {
+                    for (i in 0 until observedStartIdx) {
+                        val w = mutable[i]
+                        if (w.status != TasmeeWordStatus.MATCHED && w.status != TasmeeWordStatus.REVEALED_BY_HINT) {
+                            mutable[i] = w.copy(status = TasmeeWordStatus.MATCHED)
+                            newlyMatched++
+                        }
+                    }
+                    maxReachedIndex = observedStartIdx - 1
+                }
+
+                // Strict skipped-ayah / skipped-passage guard even when Tilawa does NOT set `relocated`.
+                if (relocated == null && observedStartIdx != null && observedStartIdx > maxReachedIndex + 1) {
+                    val skippedStart = (maxReachedIndex + 1).coerceIn(0, mutable.lastIndex)
+                    val skippedSlice = mutable.subList(skippedStart, observedStartIdx.coerceIn(skippedStart, mutable.size))
+                        .filter { it.status != TasmeeWordStatus.MATCHED && it.status != TasmeeWordStatus.REVEALED_BY_HINT }
+                    val jumpedWord = mutable.getOrNull(observedStartIdx)
+                    val crossesAyah = jumpedWord != null && skippedSlice.any {
+                        it.surahId != jumpedWord.surahId || it.ayahNumber != jumpedWord.ayahNumber
+                    }
+                    val jumpConfidence = topCandidate?.confidence?.toFloat() ?: 0.8f
+                    if (skippedSlice.isNotEmpty() &&
+                        (crossesAyah || skippedSlice.size >= 2) &&
+                        lastSkipAlertAtIndex != skippedStart &&
+                        jumpConfidence >= sensitivity.minConfidence * 0.85f
+                    ) {
+                        val firstSkipped = skippedSlice.first()
+                        val firstSkippedListIdx = (skippedStart until observedStartIdx.coerceIn(skippedStart, mutable.size))
+                            .firstOrNull {
+                                val w = mutable[it]
+                                w.status != TasmeeWordStatus.MATCHED && w.status != TasmeeWordStatus.REVEALED_BY_HINT
+                            } ?: skippedStart
+                        val skipKey = "skip_norel_${firstSkipped.globalWordIndex}_$observedStartIdx"
+                        if (reportedMistakeIds.add(skipKey)) {
+                            lastSkipAlertAtIndex = skippedStart
+                            mutable[firstSkippedListIdx] = firstSkipped.copy(status = TasmeeWordStatus.MISTAKE)
+                            val detail = buildSkippedAyahDetail(skippedSlice, jumpedWord)
+                            val mistake = buildMistakeInfo(
+                                id = skipKey,
+                                word = firstSkipped,
+                                errorType = TasmeeErrorType.SKIPPED_PASSAGE,
+                                errorDetailAr = detail,
+                                heardWord = jumpedWord?.displayText.orEmpty(),
+                                confidence = jumpConfidence
+                            )
+                            return TrackerUpdate(
+                                words = mutable,
+                                currentWordIndex = firstSkippedListIdx,
+                                detectedPage = firstSkipped.page,
+                                trackingStatus = TrackingStatus.PAUSED_ON_MISTAKE,
+                                statusNoteAr = detail,
+                                mistake = mistake,
+                                shouldFreezeAndStop = true
+                            )
                         }
                     }
                 }
@@ -374,12 +501,13 @@ class TilawaEventTracker(
                     },
                     statusNoteAr = when {
                         isCompleted -> "أتممت التسميع بنجاح"
-                        isSurahEndReached && isContinuousAcrossSurahs -> "أتممت السورة — أكمل إلى السورة التالية..."
+                        isSurahEndReached && isContinuousAcrossSurahs -> "أتممت السورة — ابدأ السورة التالية..."
                         openSuspectedById.isNotEmpty() -> "جارٍ التحقق من كلمة..."
                         else -> "جارٍ المتابعة كلمةً بكلمة..."
                     },
                     newlyMatchedCount = newlyMatched,
-                    completed = isCompleted
+                    completed = isCompleted,
+                    nextPassagePending = isSurahEndReached && isContinuousAcrossSurahs
                 )
             }
             else -> {
@@ -570,12 +698,40 @@ class TilawaEventTracker(
         )
     }
 
+    private fun buildSkippedAyahDetail(
+        skippedWords: List<TasmeeWord>,
+        jumpedToWord: TasmeeWord?
+    ): String {
+        val skippedAyahs = skippedWords.map { it.ayahNumber }.distinct().sorted()
+        val crossesAyah = jumpedToWord != null &&
+            skippedWords.any { it.surahId != jumpedToWord.surahId || it.ayahNumber != jumpedToWord.ayahNumber }
+        return when {
+            crossesAyah && skippedAyahs.size == 1 -> {
+                val a = skippedAyahs.first().toArabicDigits()
+                if (jumpedToWord != null && jumpedToWord.surahId == skippedWords.first().surahId) {
+                    "فوّتّ الآية $a (انتقلت إلى آية ${jumpedToWord.ayahNumber.toArabicDigits()})"
+                } else {
+                    "فوّتّ الآية $a — ارجع وأكملها بالترتيب"
+                }
+            }
+            crossesAyah && skippedAyahs.size >= 2 -> {
+                "فوّتّ ${skippedAyahs.size.toArabicDigits()} آيات (من آية ${skippedAyahs.first().toArabicDigits()} إلى آية ${skippedAyahs.last().toArabicDigits()})"
+            }
+            skippedWords.size >= 3 -> {
+                "تم تجاوز ${skippedWords.size.toArabicDigits()} كلمات دون تلاوتها"
+            }
+            else -> {
+                "الانتقال لكلمة لاحقة قبل إتمام الترتيب الصحيح"
+            }
+        }
+    }
+
     private fun formatObservedLabel(observedPhonemes: String?, errorType: TasmeeErrorType): String {
         val cleaned = observedPhonemes?.trim().orEmpty()
         val looksArabic = cleaned.any { it in '\u0621'..'\u064A' }
         return when {
             errorType == TasmeeErrorType.OMITTED_WORD -> "لم تُقرأ هذه الكلمة"
-            errorType == TasmeeErrorType.SKIPPED_PASSAGE -> "تم تجاوز هذا الموضع"
+            errorType == TasmeeErrorType.SKIPPED_PASSAGE -> "تم تجاوز آيات أو كلمات"
             errorType == TasmeeErrorType.ADDED_WORD -> {
                 if (looksArabic) cleaned else "كلمة إضافية ليست في الآية"
             }

@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -116,7 +115,7 @@ fun AppUpdateDialog(
                 }
 
                 Text(
-                    text = if (updateInfo.forceUpdate) "تحديث هام مطلوب" else "تحديث ذكي متاح",
+                    text = if (updateInfo.forceUpdate) "تحديث هام مطلوب" else "يتوفر تحديث جديد",
                     fontFamily = AmiriFontFamily,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -153,15 +152,11 @@ fun AppUpdateDialog(
                     }
                 }
 
-                // Download size & differential savings summary
+                // Simple download size indicator
                 if (updateInfo.expectedDownloadBytes > 0L) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = if (updateInfo.isDifferentialPatch) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        },
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -170,32 +165,17 @@ fun AppUpdateDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = if (updateInfo.isDifferentialPatch) Icons.Default.Bolt else Icons.Default.Download,
+                                imageVector = Icons.Default.Download,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (updateInfo.isDifferentialPatch) {
-                                        "تحديث تفاضلي ذكي: ${formatBytesArabic(updateInfo.expectedDownloadBytes)}"
-                                    } else {
-                                        "حجم التحميل: ${formatBytesArabic(updateInfo.expectedDownloadBytes)}"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                if (updateInfo.isDifferentialPatch && updateInfo.fullApkSizeBytes > 0L) {
-                                    val savedPct = ((updateInfo.estimatedSavedBytes * 100f) / updateInfo.fullApkSizeBytes)
-                                        .toInt().coerceIn(0, 99)
-                                    Text(
-                                        text = "بدلاً من ${formatBytesArabic(updateInfo.fullApkSizeBytes)} — توفير $savedPct%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "حجم التحديث: ${formatBytesArabic(updateInfo.expectedDownloadBytes)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
@@ -239,22 +219,11 @@ fun AppUpdateDialog(
                             ) {
                                 val pct = (smartStage.progress * 100f).toInt().coerceIn(0, 100)
                                 Text(
-                                    text = if (smartStage.isPatch) {
-                                        "جارٍ تحميل ملف التحديث الصغير... $pct%"
-                                    } else {
-                                        "جارٍ تحميل النسخة الكاملة... $pct%"
-                                    },
+                                    text = "جارٍ تحميل التحديث... $pct%",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                if (smartStage.fallbackNote.isNotBlank()) {
-                                    Text(
-                                        text = smartStage.fallbackNote,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
                                 LinearProgressIndicator(
                                     progress = { smartStage.progress.coerceIn(0.02f, 1f) },
                                     modifier = Modifier
@@ -281,7 +250,7 @@ fun AppUpdateDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "جارٍ دمج التحديث وبناء التطبيق محلياً...",
+                                    text = "جارٍ تجهيز التحديث...",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -309,7 +278,7 @@ fun AppUpdateDialog(
                             ) {
                                 Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Text(
-                                    text = "جارٍ التحقق من بصمة SHA-256 وشهادة التوقيع...",
+                                    text = "جارٍ التحقق من التحديث...",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -327,18 +296,11 @@ fun AppUpdateDialog(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "تم التحقق من التحديث وهو جاهز للتثبيت",
+                                    text = "التحديث جاهز للتثبيت",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
-                                if (smartStage.usedDifferentialPatch && smartStage.savedBytes > 0L) {
-                                    Text(
-                                        text = "تم توفير ${formatBytesArabic(smartStage.savedBytes)} بفضل التحديث التفاضلي.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
                             }
                         }
                     }
@@ -389,17 +351,13 @@ fun AppUpdateDialog(
                                 .testTag("app_update_download_button")
                         ) {
                             Icon(
-                                imageVector = if (updateInfo.isDifferentialPatch) Icons.Default.Bolt else Icons.Default.Download,
+                                imageVector = Icons.Default.Download,
                                 contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (updateInfo.isDifferentialPatch) {
-                                    "تحديث ذكي (${formatBytesArabic(updateInfo.expectedDownloadBytes)})"
-                                } else {
-                                    "تحميل التحديث"
-                                },
+                                text = "تحديث الآن",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -469,7 +427,7 @@ fun AppUpdateDialog(
                                     .heightIn(min = 48.dp)
                                     .testTag("app_update_retry_full_button")
                             ) {
-                                Text("إعادة المحاولة (النسخة الكاملة)")
+                                Text("إعادة المحاولة")
                             }
                         }
                         TextButton(onClick = onOpenBrowserClick) {

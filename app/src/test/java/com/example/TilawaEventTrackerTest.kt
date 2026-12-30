@@ -224,7 +224,7 @@ class TilawaEventTrackerTest {
         assertNotNull(checkerSkip)
         assertTrue(checkerSkip!!.shouldFreezeAndStop)
         assertEquals(TasmeeErrorType.SKIPPED_PASSAGE, checkerSkip.mistake!!.errorType)
-        assertEquals("تم تجاوز هذا الموضع", checkerSkip.mistake.heardWord)
+        assertEquals("تم تجاوز آيات أو كلمات", checkerSkip.mistake.heardWord)
 
         // Now test forward relocation skipping 4 words (>= 3 skipped -> SKIPPED_PASSAGE)
         val tracker2 = TilawaEventTracker(fatihaAyahs)
@@ -610,6 +610,142 @@ class TilawaEventTrackerTest {
         )!!
         assertNotNull(nextSurahEvent.surahJumpRef)
         assertEquals(WordRef(2, 1, 1), nextSurahEvent.surahJumpRef)
+    }
+
+    @Test
+    fun fatihaBasmalahOpeningLock_onAyah2Word1_revealsAyah1WithoutSkipError() {
+        val tracker = TilawaEventTracker(fatihaAyahs)
+        val words = seedFatiha1to3()
+        tracker.reset(words, 0)
+
+        // When Tilawa absorbs Al-Fatiha's opening Basmalah and locks directly on 1:2:1
+        val update = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(1, 2, 2),
+                observed = listOf(candidate(WordRef(1, 2, 1)))
+            ),
+            currentWords = words,
+            currentWordIndex = 0,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+
+        assertFalse(update.shouldFreezeAndStop)
+        assertNull(update.mistake)
+        // All words of 1:1 (Basmalah) and 1:2:1 must be marked MATCHED
+        val ayah1Words = update.words.filter { it.ayahNumber == 1 }
+        assertTrue(ayah1Words.all { it.status == TasmeeWordStatus.MATCHED })
+        val ayah2Word1 = update.words.first { it.ayahNumber == 2 && it.wordNumberInAyah == 1 }
+        assertEquals(TasmeeWordStatus.MATCHED, ayah2Word1.status)
+        assertEquals(TrackingStatus.TRACKING_LOCKED, update.trackingStatus)
+    }
+
+    @Test
+    fun skippedAyahWithoutRelocated_freezesImmediatelyWithSkippedPassageAlert() {
+        val tracker = TilawaEventTracker(fatihaAyahs)
+        val words = seedFatiha1to3()
+        tracker.reset(words, 0)
+
+        // Match 1:1 completely
+        val afterAyah1 = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(1, 2, 1),
+                observed = listOf(candidate(WordRef(1, 1, 4), WordRef(1, 1, 1), WordRef(1, 1, 4)))
+            ),
+            currentWords = words,
+            currentWordIndex = 0,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+        assertFalse(afterAyah1.shouldFreezeAndStop)
+
+        // Jump straight to 1:3:1 without relocated pair -> must freeze and alert user they skipped ayah 2
+        val skipped = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(1, 3, 2),
+                observed = listOf(candidate(WordRef(1, 3, 1)))
+            ),
+            currentWords = afterAyah1.words,
+            currentWordIndex = afterAyah1.currentWordIndex,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+
+        assertTrue(skipped.shouldFreezeAndStop)
+        assertEquals(TrackingStatus.PAUSED_ON_MISTAKE, skipped.trackingStatus)
+        assertNotNull(skipped.mistake)
+        assertEquals(TasmeeErrorType.SKIPPED_PASSAGE, skipped.mistake!!.errorType)
+        assertTrue(skipped.mistake.errorDetailAr.contains("فوّتّ"))
+    }
+
+    @Test
+    fun continuousMode_setsNextPassagePendingAndFreezesOnOutOfWindowSkip() {
+        val tracker = TilawaEventTracker(fatihaAyahs)
+        val words = seedFatiha1()
+        tracker.reset(words, 0)
+
+        // Finish 1:1 in continuous mode -> nextPassagePending must be true
+        val endOfPassage = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = null,
+                observed = listOf(candidate(WordRef(1, 1, 4), WordRef(1, 1, 1), WordRef(1, 1, 4)))
+            ),
+            currentWords = words,
+            currentWordIndex = 0,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+        assertFalse(endOfPassage.completed)
+        assertTrue(endOfPassage.nextPassagePending)
+
+        // Jumping to Surah 2 ayah 3 (skipping ayahs 1 & 2) must freeze instead of advancing
+        val skippedOutOfWindow = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(2, 3, 1),
+                observed = listOf(candidate(WordRef(2, 3, 1)))
+            ),
+            currentWords = endOfPassage.words,
+            currentWordIndex = endOfPassage.currentWordIndex,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+        assertTrue(skippedOutOfWindow.shouldFreezeAndStop)
+        assertNull(skippedOutOfWindow.surahJumpRef)
+        assertEquals(TasmeeErrorType.SKIPPED_PASSAGE, skippedOutOfWindow.mistake!!.errorType)
+    }
+
+    @Test
+    fun staleTrailingEventFromPreviousSurah_isIgnoredAfterSurahTransition() {
+        val baqarahAyahs = listOf(
+            ayah(2, "سُورَةُ البَقَرَةِ", 1, "الٓمٓ", 2),
+            ayah(2, "سُورَةُ البَقَرَةِ", 2, "ذَٰلِكَ ٱلْكِتَٰبُ لَا رَيْبَ فِيهِ", 2)
+        )
+        val tracker = TilawaEventTracker(fatihaAyahs + baqarahAyahs)
+        val baqarahWords = TasmeeEngine.tokenizeAyahs(baqarahAyahs)
+        tracker.reset(baqarahWords, 0)
+
+        val stale = tracker.processEvent(
+            posEvent(
+                state = "locked",
+                expected = WordRef(1, 3, 2),
+                observed = listOf(candidate(WordRef(1, 3, 1)))
+            ),
+            currentWords = baqarahWords,
+            currentWordIndex = 0,
+            isAutoBlankUnseeded = false,
+            isContinuousAcrossSurahs = true
+        )!!
+
+        assertFalse(stale.shouldFreezeAndStop)
+        assertNull(stale.mistake)
+        assertNull(stale.surahJumpRef)
+        assertEquals(0, stale.currentWordIndex)
+        assertEquals(TrackingStatus.TRACKING_LOCKED, stale.trackingStatus)
     }
 
     @Test

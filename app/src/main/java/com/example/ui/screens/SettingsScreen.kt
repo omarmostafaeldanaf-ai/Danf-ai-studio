@@ -634,13 +634,7 @@ fun SettingsScreen(
                                 } else {
                                     s.info.versionName
                                 }
-                                if (s.info.isDifferentialPatch && s.info.expectedDownloadBytes > 0L) {
-                                    val patchSize = com.example.update.formatBytesArabic(s.info.expectedDownloadBytes)
-                                    val fullSize = com.example.update.formatBytesArabic(s.info.fullApkSizeBytes)
-                                    "تحديث ذكي متاح: $verLabel — حجم التحميل $patchSize بدلاً من $fullSize"
-                                } else {
-                                    "يتوفر تحديث جديد: الإصدار $verLabel"
-                                }
+                                "يتوفر تحديث جديد: الإصدار $verLabel"
                             }
                             is AppUpdateState.Error -> s.messageAr
                         }

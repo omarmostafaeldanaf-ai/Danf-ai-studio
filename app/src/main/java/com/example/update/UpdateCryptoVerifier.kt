@@ -136,24 +136,24 @@ object UpdateCryptoVerifier {
             return ApkVerificationResult.Invalid("ملف التحديث غير موجود أو فارغ.", "FILE_MISSING")
         }
         val actualSha = runCatching { sha256Hex(apkFile) }.getOrElse {
-            return ApkVerificationResult.Invalid("تعذّر حساب بصمة SHA-256 لملف التحديث.", "HASH_ERROR")
+            return ApkVerificationResult.Invalid("تعذّر التحقق من ملف التحديث، حاول مرة أخرى.", "HASH_ERROR")
         }
         if (expectedSha256.isNotBlank()) {
             if (!isValidSha256Hex(expectedSha256) || !constantTimeEquals(actualSha, expectedSha256)) {
-                return ApkVerificationResult.Invalid("بصمة SHA-256 لملف التحديث غير مطابقة — تم إلغاء التثبيت للحماية.", "SHA256_MISMATCH")
+                return ApkVerificationResult.Invalid("ملف التحديث غير مكتمل أو تالف — تم إلغاء التثبيت للحماية.", "SHA256_MISMATCH")
             }
         }
         val meta = getApkArchiveMeta(context, apkFile)
-            ?: return ApkVerificationResult.Invalid("ملف APK غير صالح أو تالف.", "INVALID_ARCHIVE")
+            ?: return ApkVerificationResult.Invalid("ملف التحديث غير صالح أو تالف.", "INVALID_ARCHIVE")
         if (meta.packageName != expectedPackageName) {
-            return ApkVerificationResult.Invalid("معرّف التطبيق داخل التحديث غير مطابق للتطبيق المثبت.", "PACKAGE_MISMATCH")
+            return ApkVerificationResult.Invalid("هذا التحديث غير متوافق مع التطبيق المثبت.", "PACKAGE_MISMATCH")
         }
         if (meta.versionCode <= installedVersionCode.toLong() || meta.versionCode < expectedVersionCode.toLong()) {
             return ApkVerificationResult.Invalid("رقم إصدار التحديث غير متوافق مع الإصدار المثبت.", "VERSION_MISMATCH")
         }
         val installedCerts = installedCertsOverride ?: getInstalledSigningCertSha256(context)
         if (!signingCertsMatch(installedCerts, meta.signingCertSha256s, expectedManifestCertSha256)) {
-            return ApkVerificationResult.Invalid("شهادة التوقيع الرقمي للتحديث غير مطابقة — تم رفض التثبيت لحماية بياناتك.", "CERT_MISMATCH")
+            return ApkVerificationResult.Invalid("تعذّر التحقق من أمان التحديث — تم إلغاء التثبيت لحماية بياناتك.", "CERT_MISMATCH")
         }
         return ApkVerificationResult.Valid(meta = meta, actualSha256 = actualSha)
     }

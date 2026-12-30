@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates the live offline Tilawa v6 Quran recitation assistant:
@@ -40,8 +41,10 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
     private val sessionMutex = Mutex()
     private val sessionGeneration = AtomicLong(0L)
+    private val collectorGeneration = AtomicLong(0L)
 
-    private var activeSession: TilawaSession? = null
+    private val activeSessionRef = AtomicReference<TilawaSession?>(null)
+    private var activeSessionModeIsFree: Boolean = false
     private var eventCollectorJob: Job? = null
     private var audioConsumerJob: Job? = null
     private var audioChannel: Channel<Pair<FloatArray, Int>>? = null
@@ -282,19 +285,23 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             val sessionResult = runCatching {
                 sessionMutex.withLock {
                     disposeActiveSessionLocked()
-                    val s = if (latest.mode == TasmeeMode.RANGE && latest.detectedSurahId != null) {
-                        val fromAyah = (retryFromAyah ?: latest.selectedFromAyah).coerceIn(1, latest.selectedToAyah)
+                    val isFree = latest.mode != TasmeeMode.RANGE || latest.detectedSurahId == null
+                    val s = if (!isFree && latest.detectedSurahId != null) {
+                        val surahSize = _surahs.value.firstOrNull { it.id == latest.detectedSurahId }?.ayahs?.size
+                            ?.coerceAtLeast(latest.selectedToAyah) ?: latest.selectedToAyah
+                        val fromAyah = (retryFromAyah ?: latest.selectedFromAyah).coerceIn(1, surahSize)
                         val passage = Passage(
                             surah = latest.detectedSurahId,
                             fromAyah = fromAyah,
-                            toAyah = latest.selectedToAyah
+                            toAyah = surahSize
                         )
                         engine.startMemorization(passage, policy)
                     } else {
-                        // AUTO_BLANK always uses free recitation so transitioning across Surahs never stops.
+                        // AUTO_BLANK uses free recitation across all 114 surahs.
                         engine.startFreeRecitation(policy)
                     }
-                    activeSession = s
+                    activeSessionModeIsFree = isFree
+                    activeSessionRef.set(s)
                     s
                 }
             }
@@ -321,17 +328,8 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // Collect real-time Tilawa events asynchronously off the main thread.
-            eventCollectorJob?.cancel()
-            eventCollectorJob = viewModelScope.launch(Dispatchers.Default) {
-                try {
-                    session.events.collect { event ->
-                        if (activeGen != sessionGeneration.get()) return@collect
-                        handleTilawaEvent(event, activeGen)
-                    }
-                } catch (_: Throwable) {
-                    // Session ended or cancelled cleanly
-                }
-            }
+            val startCollectorGen = collectorGeneration.incrementAndGet()
+            startEventCollector(session, activeGen, startCollectorGen)
 
             // Tight bounded FIFO queue prevents multi-second audio lag behind live speech.
             val frameChannel = Channel<Pair<FloatArray, Int>>(
@@ -342,14 +340,13 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
             audioConsumerJob?.cancel()
             audioConsumerJob = viewModelScope.launch(Dispatchers.IO) {
                 for ((samples, sampleRate) in frameChannel) {
-                    if (activeGen != sessionGeneration.get() || session.isEnded) break
+                    if (activeGen != sessionGeneration.get()) break
+                    val liveSession = activeSessionRef.get() ?: continue
+                    if (liveSession.isEnded) continue
                     try {
-                        val inlineEvents = session.pushAudio(samples, sampleRate)
-                        if (inlineEvents.isNotEmpty() && activeGen == sessionGeneration.get()) {
-                            // Events are also emitted on session.events Flow; deduplication in tracker handles both safely.
-                        }
+                        liveSession.pushAudio(samples, sampleRate)
                     } catch (_: Throwable) {
-                        // Ignore errors after session disposal/end
+                        // Ignore errors after session disposal/end or during seamless surah swap
                     }
                 }
             }
@@ -441,6 +438,26 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun startEventCollector(
+        session: TilawaSession,
+        activeGen: Long,
+        collectorGen: Long
+    ) {
+        eventCollectorJob?.cancel()
+        eventCollectorJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                session.events.collect { event ->
+                    if (activeGen != sessionGeneration.get() || collectorGen != collectorGeneration.get()) {
+                        return@collect
+                    }
+                    handleTilawaEvent(event, activeGen)
+                }
+            } catch (_: Throwable) {
+                // Session ended or cancelled cleanly
+            }
+        }
+    }
+
     private fun handleTilawaEvent(event: TilawaEvent, activeGen: Long) {
         if (activeGen != sessionGeneration.get()) return
         val current = _state.value
@@ -449,36 +466,70 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
         val isAutoBlank = current.mode == TasmeeMode.AUTO_BLANK
         val isAutoUnseeded = isAutoBlank && current.words.isEmpty()
+        val lastWordSurahId = current.words.lastOrNull()?.surahId ?: current.detectedSurahId ?: current.selectedSurahId
+        val hasMoreInMushaf = lastWordSurahId < 114 || (
+            current.words.lastOrNull()?.let { last ->
+                val maxAyah = _surahs.value.firstOrNull { it.id == last.surahId }?.ayahs?.size ?: last.ayahNumber
+                last.ayahNumber < maxAyah
+            } == true
+            )
+        val isContinuous = isAutoBlank || hasMoreInMushaf
+
         val update = tracker.processEvent(
             event = event,
             currentWords = current.words,
             currentWordIndex = current.currentWordIndex,
             isAutoBlankUnseeded = isAutoUnseeded,
-            isContinuousAcrossSurahs = isAutoBlank
+            isContinuousAcrossSurahs = isContinuous
         ) ?: return
 
         // AUTO_BLANK lock or seamless jump to the next Surah / ayah window without stopping the mic.
         val jumpTarget = update.autoLockMatch?.let { Triple(it.surahId, it.ayahNumber, true) }
             ?: update.surahJumpRef?.let { Triple(it.surah, it.ayah, false) }
         if (jumpTarget != null) {
-            val (targetSurahId, targetAyahNumber, isInitialLock) = jumpTarget
+            val (targetSurahId, rawTargetAyahNumber, isInitialLock) = jumpTarget
             val surah = _surahs.value.firstOrNull { it.id == targetSurahId } ?: return
+
+            // In Al-Fatiha, the Basmalah IS ayah 1:1. When free recitation eats the Basmalah
+            // as an opening phrase and locks onto 1:2, seed from 1:1 and mark 1:1 as matched
+            // so the user never has to recite the Basmalah twice.
+            val includeFatihaBasmalahAsMatched = isInitialLock && targetSurahId == 1 && rawTargetAyahNumber == 2
+            val seedFromAyah = if (includeFatihaBasmalahAsMatched) 1 else rawTargetAyahNumber
+
             val passageAyahs = surah.ayahs
-                .filter { it.numberInSurah >= targetAyahNumber }
+                .filter { it.numberInSurah >= seedFromAyah }
                 .take(45)
             val firstAyah = passageAyahs.firstOrNull() ?: return
-            val seededWords = TasmeeEngine.tokenizeAyahs(passageAyahs)
-            tracker.reset(seededWords, 0)
+            var seededWords = TasmeeEngine.tokenizeAyahs(passageAyahs)
+            var startIdx = 0
+            var fatihaPreMatched = 0
+            if (includeFatihaBasmalahAsMatched) {
+                val ayah2Start = seededWords.indexOfFirst { it.surahId == 1 && it.ayahNumber == 2 }
+                if (ayah2Start > 0) {
+                    seededWords = seededWords.mapIndexed { idx, w ->
+                        when {
+                            idx < ayah2Start -> {
+                                fatihaPreMatched++
+                                w.copy(status = TasmeeWordStatus.MATCHED)
+                            }
+                            idx == ayah2Start -> w.copy(status = TasmeeWordStatus.CURRENT)
+                            else -> w.copy(status = TasmeeWordStatus.HIDDEN)
+                        }
+                    }
+                    startIdx = ayah2Start
+                }
+            }
+            tracker.reset(seededWords, startIdx)
 
             val postLockUpdate = tracker.processEvent(
                 event = event,
                 currentWords = seededWords,
-                currentWordIndex = 0,
+                currentWordIndex = startIdx,
                 isAutoBlankUnseeded = false,
-                isContinuousAcrossSurahs = isAutoBlank
+                isContinuousAcrossSurahs = isContinuous
             )
 
-            val previousMatched = if (isInitialLock) 0 else current.totalMatchedWords
+            val previousMatched = if (isInitialLock) fatihaPreMatched else current.totalMatchedWords
             _state.update {
                 it.copy(
                     detectedSurahId = firstAyah.surahId,
@@ -489,18 +540,29 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     activeHizbQuarter = firstAyah.hizbQuarter,
                     showBasmalahBeforeFirstAyah = (firstAyah.showBasmalahBefore && firstAyah.surahId != 1 && firstAyah.surahId != 9),
                     words = postLockUpdate?.words ?: seededWords,
-                    currentWordIndex = postLockUpdate?.currentWordIndex ?: 0,
+                    currentWordIndex = postLockUpdate?.currentWordIndex ?: startIdx,
                     totalMatchedWords = previousMatched + (postLockUpdate?.newlyMatchedCount ?: 0),
                     listening = it.listening.copy(
                         trackingStatus = postLockUpdate?.trackingStatus ?: TrackingStatus.TRACKING_LOCKED,
                         statusNoteAr = if (isInitialLock) {
-                            "تم تحديد ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                            "تم تحديد ${firstAyah.surahName} • آية ${rawTargetAyahNumber}"
                         } else {
-                            "تم الانتقال تلقائياً إلى ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                            "انتقال تلقائي إلى ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
                         }
                     )
                 )
             }
+            return
+        }
+
+        // Seamless Mushaf-order advancement when the current Surah/window ends.
+        if (update.nextPassagePending && !update.shouldFreezeAndStop) {
+            val prevTotalMatched = current.totalMatchedWords + update.newlyMatchedCount
+            advanceToNextMushafPassage(
+                currentWords = update.words,
+                prevMatchedTotal = prevTotalMatched,
+                activeGen = activeGen
+            )
             return
         }
 
@@ -528,8 +590,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                 latestPronunciationHint = update.pronunciationHint ?: stateNow.latestPronunciationHint,
                 isPausedOnMistake = update.shouldFreezeAndStop,
                 isSessionCompleted = update.completed || stateNow.isSessionCompleted,
-                totalMatchedWords = (stateNow.totalMatchedWords + update.newlyMatchedCount)
-                    .coerceAtMost(update.words.size.coerceAtLeast(stateNow.totalMatchedWords)),
+                totalMatchedWords = stateNow.totalMatchedWords + update.newlyMatchedCount,
                 totalMistakes = updatedHistory.size,
                 listening = stateNow.listening.copy(
                     trackingStatus = update.trackingStatus,
@@ -539,6 +600,117 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
                     isSpeechDetected = if (update.shouldFreezeAndStop || update.completed) false else stateNow.listening.isSpeechDetected
                 )
             )
+        }
+    }
+
+    private fun advanceToNextMushafPassage(
+        currentWords: List<TasmeeWord>,
+        prevMatchedTotal: Int,
+        activeGen: Long
+    ) {
+        val lastWord = currentWords.lastOrNull() ?: return
+        val currentSurah = _surahs.value.firstOrNull { it.id == lastWord.surahId } ?: return
+        val needNewSurah = lastWord.ayahNumber >= currentSurah.ayahs.size
+
+        val nextSurah: Surah?
+        val nextFromAyah: Int
+        if (!needNewSurah) {
+            nextSurah = currentSurah
+            nextFromAyah = lastWord.ayahNumber + 1
+        } else {
+            nextSurah = _surahs.value.firstOrNull { it.id == currentSurah.id + 1 }
+            nextFromAyah = 1
+        }
+
+        if (nextSurah == null) {
+            // Reached the end of Surah An-Nas (114:6) — entire Quran complete!
+            stopListening()
+            _state.update {
+                it.copy(
+                    words = currentWords,
+                    totalMatchedWords = prevMatchedTotal,
+                    isSessionCompleted = true,
+                    listening = it.listening.copy(
+                        isListening = false,
+                        trackingStatus = TrackingStatus.COMPLETED,
+                        statusNoteAr = "أتممت التسميع بنجاح"
+                    )
+                )
+            }
+            return
+        }
+
+        val nextAyahs = nextSurah.ayahs
+            .filter { it.numberInSurah >= nextFromAyah }
+            .take(45)
+        val firstAyah = nextAyahs.firstOrNull() ?: return
+        val nextWords = TasmeeEngine.tokenizeAyahs(nextAyahs)
+
+        val tracker = activeTracker
+        tracker?.reset(nextWords, 0)
+
+        val prevSurahName = currentSurah.name
+        _state.update {
+            it.copy(
+                selectedSurahId = if (needNewSurah) nextSurah.id else it.selectedSurahId,
+                selectedFromAyah = if (needNewSurah) 1 else it.selectedFromAyah,
+                selectedToAyah = if (needNewSurah) nextSurah.ayahs.size.coerceAtLeast(1) else it.selectedToAyah,
+                detectedSurahId = firstAyah.surahId,
+                detectedSurahName = firstAyah.surahName,
+                detectedStartAyah = firstAyah.numberInSurah,
+                detectedPage = firstAyah.page,
+                activeJuz = firstAyah.juz,
+                activeHizbQuarter = firstAyah.hizbQuarter,
+                showBasmalahBeforeFirstAyah = (firstAyah.showBasmalahBefore && firstAyah.surahId != 1 && firstAyah.surahId != 9),
+                words = nextWords,
+                currentWordIndex = 0,
+                totalMatchedWords = prevMatchedTotal,
+                mistake = null,
+                isPausedOnMistake = false,
+                listening = it.listening.copy(
+                    trackingStatus = TrackingStatus.TRACKING_LOCKED,
+                    statusNoteAr = if (needNewSurah) {
+                        "أتممت $prevSurahName — ابدأ ${firstAyah.surahName}"
+                    } else {
+                        "أكمل من ${firstAyah.surahName} • آية ${firstAyah.numberInSurah}"
+                    }
+                )
+            )
+        }
+
+        // If the running Tilawa session is bounded to a single surah (RANGE mode),
+        // seamlessly swap to the next surah session WITHOUT stopping the microphone.
+        if (needNewSurah && !activeSessionModeIsFree) {
+            val newCollectorGen = collectorGeneration.incrementAndGet()
+            eventCollectorJob?.cancel()
+            val latest = _state.value
+            val policy = buildSessionPolicy(latest.sensitivity, latest.enableTajweedHints)
+            viewModelScope.launch {
+                val engine = engineManager.currentEngineOrNull() ?: return@launch
+                if (activeGen != sessionGeneration.get() || newCollectorGen != collectorGeneration.get()) return@launch
+                val swapResult = runCatching {
+                    sessionMutex.withLock {
+                        if (activeGen != sessionGeneration.get() || newCollectorGen != collectorGeneration.get()) {
+                            return@withLock null
+                        }
+                        disposeActiveSessionLocked()
+                        val passage = Passage(
+                            surah = nextSurah.id,
+                            fromAyah = 1,
+                            toAyah = nextSurah.ayahs.size.coerceAtLeast(1)
+                        )
+                        val newSession = engine.startMemorization(passage, policy)
+                        activeSessionRef.set(newSession)
+                        newSession
+                    }
+                }
+                val newSession = swapResult.getOrNull() ?: return@launch
+                if (activeGen == sessionGeneration.get() && newCollectorGen == collectorGeneration.get()) {
+                    startEventCollector(newSession, activeGen, newCollectorGen)
+                } else {
+                    runCatching { newSession.dispose() }
+                }
+            }
         }
     }
 
@@ -560,6 +732,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun stopListening() {
         sessionGeneration.incrementAndGet()
+        collectorGeneration.incrementAndGet()
         audioRecorder.stop()
         audioChannel?.close()
         audioChannel = null
@@ -593,8 +766,7 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun disposeActiveSessionLocked() {
-        val s = activeSession
-        activeSession = null
+        val s = activeSessionRef.getAndSet(null)
         if (s != null) {
             runCatching { if (!s.isEnded) s.end() }
             runCatching { s.dispose() }
@@ -694,12 +866,12 @@ class TasmeeViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         sessionGeneration.incrementAndGet()
+        collectorGeneration.incrementAndGet()
         audioRecorder.stop()
         audioChannel?.close()
         audioConsumerJob?.cancel()
         eventCollectorJob?.cancel()
-        val s = activeSession
-        activeSession = null
+        val s = activeSessionRef.getAndSet(null)
         val manager = engineManager
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
             if (s != null) {

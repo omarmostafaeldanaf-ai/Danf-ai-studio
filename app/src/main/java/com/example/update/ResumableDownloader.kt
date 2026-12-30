@@ -203,7 +203,7 @@ class ResumableDownloader(
             if (expectedSha256.isNotBlank() &&
                 (!isValidSha256Hex(expectedSha256) || !UpdateCryptoVerifier.constantTimeEquals(actualSha, expectedSha256))
             ) {
-                return DownloadOutcome.Failed("بصمة الملف المحمّل (SHA-256) غير مطابقة.", "SHA256_MISMATCH")
+                return DownloadOutcome.Failed("تعذّر التحقق من اكتمال التحميل، حاول مرة أخرى.", "SHA256_MISMATCH")
             }
 
             replaceAtomically(partFile, targetFile)

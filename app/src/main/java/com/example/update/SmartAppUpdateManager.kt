@@ -210,11 +210,7 @@ class SmartAppUpdateManager(
                 return@withContext fail
             }
 
-            val fallbackNote = if (plan is UpdatePlan.PatchUpdate && !forceFullApk) {
-                "تعذّر تطبيق التحديث التفاضلي — جارٍ تحميل النسخة الكاملة كبديل آمن..."
-            } else {
-                ""
-            }
+            val fallbackNote = ""
             _stage.value = SmartUpdateStage.Downloading(
                 isPatch = false,
                 downloadedBytes = 0L,
@@ -298,7 +294,7 @@ class SmartAppUpdateManager(
      * Never silently installs or bypasses unknown-source permission restrictions.
      */
     fun launchInstall(apkFile: File): Result<Unit> = runCatching {
-        require(apkFile.exists() && apkFile.length() > 0L) { "ملف APK غير موجود." }
+        require(apkFile.exists() && apkFile.length() > 0L) { "ملف التحديث غير موجود." }
         if (!canRequestPackageInstalls()) {
             buildManageUnknownSourcesIntent()?.let { context.startActivity(it) }
             error("يرجى السماح للتطبيق بتثبيت التحديثات من الإعدادات ثم إعادة المحاولة.")

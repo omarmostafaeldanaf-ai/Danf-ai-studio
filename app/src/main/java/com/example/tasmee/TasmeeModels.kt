@@ -61,7 +61,7 @@ enum class TasmeeErrorType(
     WRONG_WORD("wrong_word", "كلمة خاطئة", true),
     OMITTED_WORD("omitted_word", "كلمة ساقطة", true),
     ADDED_WORD("added_word", "كلمة زائدة", true),
-    SKIPPED_PASSAGE("skipped_passage", "تجاوز مقطع من الآية", true),
+    SKIPPED_PASSAGE("skipped_passage", "تجاوز آيات", true),
     REPEATED_WORD("repeated_word", "تكرار كلمة", true),
     WRONG_SEQUENCE("wrong_sequence", "ترتيب غير صحيح", true),
     LETTER_MISTAKE("letter_mistake", "تبديل حرف / تشكيل", true),

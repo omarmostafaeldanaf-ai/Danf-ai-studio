@@ -240,9 +240,9 @@ object UpdateManifestParser {
         }
 
         val reason = when {
-            forceFull -> "تحديث رئيسي يتطلب النسخة الكاملة"
-            manifest.patches.none { it.fromVersionCode == installedVersionCode } -> "لا يوجد باتش مباشر لإصدارك الحالي"
-            else -> "النسخة الكاملة أوفر لهذا التحديث"
+            forceFull -> "تحديث رئيسي جديد"
+            manifest.patches.none { it.fromVersionCode == installedVersionCode } -> "تحديث جديد متاح لإصدارك الحالي"
+            else -> "تحديث جديد متاح"
         }
         return UpdatePlan.FullApkUpdate(
             manifest = manifest,
